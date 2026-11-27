@@ -168,7 +168,7 @@ components:
   - name: ${OCM_COMPONENT}
     version: "${RELEASE_VERSION}"
     provider:
-      name: autonomous-operations
+      name: operational-context-graph
     labels: []
     resources:
 YAML

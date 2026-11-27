@@ -2,7 +2,7 @@ components:
   - name: github.com/operational-context-graph/operational-context-graph
     version: ${VERSION}
     provider:
-      name: autonomous-operations
+      name: operational-context-graph
     resources:
       - name: data-ingestion
         type: ociImage

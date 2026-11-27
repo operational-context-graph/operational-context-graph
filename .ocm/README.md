@@ -25,6 +25,26 @@ VERSION=1.2.3 SIGN_KEY=/path/to/ocg.key make sign
 VERSION=1.2.3 SIGN_KEY=/path/to/ocg.key make verify
 ```
 
+## Deploy
+
+```bash
+# Prerequisites: ocm >= 0.22.1 (v2), helm, envsubst (gettext), yq
+
+# 1. Verify bundle signature
+ocm verify component-version --signature ocg-sig <registry-ref>
+
+# 2. Download image-values.yaml from the bundle
+ocm download resource <registry-ref> --identity name=image-values -O bin/image-values.yaml
+
+# 3. Substitute IMAGE_REPOSITORY placeholder
+IMAGE_REPOSITORY=<registry>/<namespace> envsubst '${IMAGE_REPOSITORY}' \
+  < bin/image-values.yaml > /tmp/image-values-subst.yaml
+
+# 4. Install
+helm install ocg helm/ --namespace ocg --create-namespace \
+  --values /tmp/image-values-subst.yaml
+```
+
 Local builds are for testing only. CI is the only path that publishes to the registry.
 
 ## Recovery: partial registry push
@@ -40,19 +60,3 @@ Local builds are for testing only. CI is the only path that publishes to the reg
 3. Verify `ocm verify component-version --signature ocg-sig <registry-ref>` exits 0 after re-publish.
 
 **Note:** The "fail if version exists" check in `release.yml` assumes any existing version is complete. A partial push from a prior interrupted run will not be detected by this check alone — use `ocm verify` as the signal.
-
-## Signing keypair
-
-The keypair was generated with:
-
-```bash
-openssl genrsa -out .ocm/ocg.key 4096
-openssl rsa -in .ocm/ocg.key -pubout -out .ocm/ocg.pub.pem
-```
-
-The public key is committed (`ocg.pub.pem`). The private key (`ocg.key`) is gitignored and MUST be registered as the CI secret `OCM_SIGNING_KEY` before the release pipeline can sign bundles.
-
-To register the key:
-1. Base64-encode the private key: `base64 -w0 .ocm/ocg.key`
-2. Add the output as a repository secret named `OCM_SIGNING_KEY` in GitHub Settings > Secrets.
-3. Store a secure backup of the private key outside the repository.

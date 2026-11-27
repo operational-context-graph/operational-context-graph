@@ -224,9 +224,6 @@ require-targets:
 # Required env:
 #   SIGN_KEY     - path to RSA private key PEM (default: /tmp/ocg-signing-key.pem)
 #
-# Optional env (ocm-dev only):
-#   DEV_VERSION  - semver string to use for the local build (default: 0.0.0)
-#
 # Usage:
 #   CI (dev):     VERSION=0.0.0-dev.DATE-SHA SIGN_KEY=/run/secrets/ocg.key make ocm-build
 #   CI (release): scripts/ocm-reversion.sh <dev-version> <release-version> <registry>
@@ -304,4 +301,4 @@ ocm-dev-images:
 # ---------------------------------------------------------------------------
 
 ocm-dev: ocm-dev-images
-	SKIP_SIGN="$(if $(filter-out /tmp/ocg-signing-key.pem,$(SIGN_KEY)),0,1)" SIGN_KEY="$(SIGN_KEY)" scripts/ocm-bundle.sh "$(DEV_VERSION)"
+	$(MAKE) ocm-build VERSION="$(DEV_VERSION)"
