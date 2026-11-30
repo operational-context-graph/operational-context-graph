@@ -32,7 +32,29 @@ func TestLoadPrecedenceAndRedaction(t *testing.T) {
 	cfg, err := LoadFromFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, 3, cfg.Admission.MaxInFlight)
+	assert.Equal(t, "info", cfg.Logging.Level)
 	assert.NotContains(t, values(cfg.Redacted()), "password")
+}
+
+// TestLoadLoggingLevels verifies supported YAML levels and environment precedence.
+func TestLoadLoggingLevels(t *testing.T) {
+	for _, level := range []string{"debug", "info", "warn", "error"} {
+		t.Run(level, func(t *testing.T) {
+			path := writeConfig(t, validConfig+"logging:\n  level: "+level+"\n")
+			cfg, err := LoadFromFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, level, cfg.Logging.Level)
+
+			override := "debug"
+			if level == override {
+				override = "error"
+			}
+			t.Setenv(envPrefix+"LOGGING__LEVEL", override)
+			cfg, err = LoadFromFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, override, cfg.Logging.Level)
+		})
+	}
 }
 
 // TestLoadConvertsConfigurationValues verifies YAML and environment sources decode integers, durations, and booleans while retaining unspecified defaults.
@@ -86,6 +108,8 @@ func TestLoadAllowsSingleAPISlotWithReservedReadinessCapacity(t *testing.T) {
 // TestLoadRejectsInvalidBoundaries verifies URL, numeric, timeout, reserve, and admission violations return field-specific errors.
 func TestLoadRejectsInvalidBoundaries(t *testing.T) {
 	for _, test := range []struct{ name, key, value, want string }{
+		{name: "empty log level", key: "LOGGING__LEVEL", want: "Config.Logging.Level"},
+		{name: "unknown log level", key: "LOGGING__LEVEL", value: "verbose", want: "Config.Logging.Level"},
 		{name: "empty target", key: "DATABASE__URL", want: "Config.Database.URL"},
 		{name: "missing runtime login", key: "DATABASE__URL", value: "postgresql://db.example.test/registry?sslmode=verify-full", want: "absolute PostgreSQL URL"},
 		{name: "malformed URL", key: "DATABASE__URL", value: "%", want: "absolute PostgreSQL URL"},
