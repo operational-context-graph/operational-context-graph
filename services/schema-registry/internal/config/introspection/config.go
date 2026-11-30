@@ -3,6 +3,7 @@ package introspection
 
 import (
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"strings"
@@ -62,6 +63,20 @@ type AdmissionConfig struct {
 // LoggingConfig controls severity filtering.
 type LoggingConfig struct {
 	Level string `koanf:"level" validate:"oneof=debug info warn error"`
+}
+
+// LogLevel returns the structured logging level for a validated configuration.
+func (c LoggingConfig) LogLevel() slog.Level {
+	switch c.Level {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
 
 // Load loads defaults, then the optional YAML file, then environment overrides.
