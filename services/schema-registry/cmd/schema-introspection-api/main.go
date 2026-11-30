@@ -12,7 +12,6 @@ import (
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/config/introspection"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/introspection/artifact"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/introspection/httpapi"
-	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/introspection/logging"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/introspection/release"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/storage/postgres"
 )
@@ -26,12 +25,18 @@ func main() {
 }
 
 func run() error {
+	// Load application configuration
 	cfg, err := introspection.Load()
 	if err != nil {
 		return err
 	}
 
-	logger := logging.New(cfg.Logging)
+	// Initialize structured logger with log level from application configuration
+	var level slog.Level
+	if unmarshalErr := level.UnmarshalText([]byte(cfg.Logging.Level)); unmarshalErr != nil {
+		return fmt.Errorf("invalid log level %q: %w", cfg.Logging.Level, unmarshalErr)
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	slog.SetDefault(logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

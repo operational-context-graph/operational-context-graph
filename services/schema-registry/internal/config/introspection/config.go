@@ -59,10 +59,9 @@ type AdmissionConfig struct {
 	RetryInterval time.Duration `koanf:"retry_interval" validate:"gte=0"`
 }
 
-// LoggingConfig controls severity filtering and the maximum retained string field length.
+// LoggingConfig controls severity filtering.
 type LoggingConfig struct {
-	Level          string `koanf:"level" validate:"oneof=debug info warn error"`
-	MaxFieldLength int    `koanf:"max_field_length" validate:"gt=0"`
+	Level string `koanf:"level" validate:"oneof=debug info warn error"`
 }
 
 // Load loads defaults, then the optional YAML file, then environment overrides.
@@ -110,7 +109,7 @@ func defaults() *Config {
 			LockTimeout: time.Second, IdleInTransactionTimeout: 5 * time.Second,
 		},
 		Admission: AdmissionConfig{RetryInterval: time.Second},
-		Logging:   LoggingConfig{Level: "info", MaxFieldLength: 512},
+		Logging:   LoggingConfig{Level: "info"},
 	}
 }
 
