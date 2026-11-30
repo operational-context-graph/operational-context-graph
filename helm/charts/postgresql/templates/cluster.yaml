@@ -1,0 +1,34 @@
+{{- if .Values.enabled -}}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ .Release.Name }}-postgresql
+  labels:
+    app.kubernetes.io/name: postgresql
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  instances: {{ .Values.instances }}
+
+  imageName: {{ .Values.image.repository }}:{{ .Values.image.tag }}@{{ .Values.image.digest }}
+
+  postgresql:
+    parameters:
+      password_encryption: "scram-sha-256"
+
+  bootstrap:
+    initdb:
+      database: {{ .Values.database.name }}
+      owner: {{ .Values.database.user }}
+      secret:
+        name: {{ .Values.database.userSecret }}
+
+  storage:
+    size: {{ .Values.storage.size }}
+    {{- with .Values.storage.storageClass }}
+    storageClass: {{ . }}
+    {{- end }}
+
+  resources:
+    {{- toYaml .Values.resources | nindent 4 }}
+{{- end }}

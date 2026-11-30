@@ -3,8 +3,8 @@ dependencies:
   repository: file://charts/data-ingestion
   version: 0.0.1
 - name: postgresql
-  repository: oci://registry-1.docker.io/bitnamicharts
-  version: 18.12.20
+  repository: file://charts/postgresql
+  version: 0.0.1
 - name: pgadmin
   repository: file://charts/pgadmin
   version: 0.0.1
@@ -23,5 +23,5 @@ dependencies:
 - name: otelcol
   repository: file://charts/otelcol
   version: 0.0.1
-digest: sha256:9984cdb95ddba22cd9960933e7555e32771e2d3d6ef40e5a1afea633a116a40c
-generated: "2026-11-18T21:09:45.209998629Z"
+digest: sha256:e6869d77dc852bb038578c35a782389df20deeff4d6cc5b2c5156405a8d5a5b2
+generated: "2026-11-30T14:11:36.298265+01:00"
