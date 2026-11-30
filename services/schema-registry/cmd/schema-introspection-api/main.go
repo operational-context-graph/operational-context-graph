@@ -32,11 +32,7 @@ func run() error {
 	}
 
 	// Initialize structured logger with log level from application configuration
-	var level slog.Level
-	if unmarshalErr := level.UnmarshalText([]byte(cfg.Logging.Level)); unmarshalErr != nil {
-		return fmt.Errorf("invalid log level %q: %w", cfg.Logging.Level, unmarshalErr)
-	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.Logging.LogLevel()}))
 	slog.SetDefault(logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

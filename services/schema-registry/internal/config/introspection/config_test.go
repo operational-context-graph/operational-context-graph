@@ -3,6 +3,7 @@ package introspection
 import (
 	"crypto/rand"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -33,27 +34,56 @@ func TestLoadPrecedenceAndRedaction(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 3, cfg.Admission.MaxInFlight)
 	assert.Equal(t, "info", cfg.Logging.Level)
+	assert.Equal(t, slog.LevelInfo, cfg.Logging.LogLevel())
 	assert.NotContains(t, values(cfg.Redacted()), "password")
 }
 
 // TestLoadLoggingLevels verifies supported YAML levels and environment precedence.
 func TestLoadLoggingLevels(t *testing.T) {
-	for _, level := range []string{"debug", "info", "warn", "error"} {
+	for level, want := range map[string]slog.Level{
+		"debug": slog.LevelDebug,
+		"info":  slog.LevelInfo,
+		"warn":  slog.LevelWarn,
+		"error": slog.LevelError,
+	} {
 		t.Run(level, func(t *testing.T) {
 			path := writeConfig(t, validConfig+"logging:\n  level: "+level+"\n")
 			cfg, err := LoadFromFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, level, cfg.Logging.Level)
+			assert.Equal(t, want, cfg.Logging.LogLevel())
 
 			override := "debug"
+			overrideLevel := slog.LevelDebug
 			if level == override {
 				override = "error"
+				overrideLevel = slog.LevelError
 			}
 			t.Setenv(envPrefix+"LOGGING__LEVEL", override)
 			cfg, err = LoadFromFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, override, cfg.Logging.Level)
+			assert.Equal(t, overrideLevel, cfg.Logging.LogLevel())
 		})
+	}
+}
+
+// TestLoadRejectsInvalidLoggingLevels verifies both sources enforce the supported lowercase severity names.
+func TestLoadRejectsInvalidLoggingLevels(t *testing.T) {
+	for _, source := range []string{"yaml", "environment"} {
+		for _, level := range []string{"", "verbose", "INFO", "info+1", " info "} {
+			t.Run(source+"/"+level, func(t *testing.T) {
+				contents := validConfig
+				if source == "yaml" {
+					contents += fmt.Sprintf("logging:\n  level: %q\n", level)
+				} else {
+					t.Setenv(envPrefix+"LOGGING__LEVEL", level)
+				}
+				cfg, err := LoadFromFile(writeConfig(t, contents))
+				require.ErrorContains(t, err, "Config.Logging.Level")
+				assert.Nil(t, cfg)
+			})
+		}
 	}
 }
 
