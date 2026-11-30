@@ -10,19 +10,6 @@ on:
   push:
     tags:
       - "services/**/v*.*.*"
-  # TEMPORARY (debugging): manual trigger to re-run the component release path
-  # against an existing tag without a new push event. Dispatch is open to any
-  # user with write access; there is no per-actor gate here. Before relying on
-  # a manual release path long-term, gate the privileged retag job with a
-  # release-ops environment (required reviewers = delivery).
-  # TODO(release-debug): remove this workflow_dispatch trigger once release
-  # workflow debugging is complete, or keep it behind the environment gate.
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Existing component release tag to run against (e.g. services/data-ingestion/v0.0.1)"
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -49,8 +36,7 @@ jobs:
       - name: Parse release tag
         id: parse
         env:
-          # On push, the tag ref. On manual dispatch, the tag input.
-          TAG_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          TAG_REF: ${{ github.ref_name }}
         run: scripts/parse-release-tag.sh "${TAG_REF}"
       - name: Log detected release
         env:
@@ -109,5 +95,4 @@ jobs:
           DEV_TAG="dev.${COMMIT_DATE}-${HEAD_SHA:0:7}"
           src="${REGISTRY}/${SLUG}:${DEV_TAG}"
           ~/.local/bin/crane tag "${src}" "${VERSION}"
-          ~/.local/bin/crane tag "${src}" "${VERSION}-${HEAD_SHA:0:7}"
-          echo "Retagged ${src} → ${VERSION}, ${VERSION}-${HEAD_SHA:0:7}"
+          echo "Retagged ${src} → ${VERSION}"
