@@ -186,13 +186,13 @@ importers:
   .:
     devDependencies:
       '@fission-ai/openspec':
-        specifier: 2.1.1
-        version: 2.1.1
+        specifier: 2.2.0
+        version: 2.2.0
 
 packages:
 
-  '@fission-ai/openspec@2.1.1':
-    resolution: {integrity: sha512-GQv1xU4uLrTVJ6MfOKNIxo/BgEk+e8C/XBmjTfzd/W3LNh4v2UMAsfTdn8mjHdjDA/KjfGstwUhZedQW4hdcZQ==}
+  '@fission-ai/openspec@2.2.0':
+    resolution: {integrity: sha512-tSLMp9NhjF8zqNI53lZcaeVOFxE25pmMA7WZDsHZbK1Rds4R6nXeCm3mSxvBN1DdiDbKPBHuEkoJrBzF3PVacA==}
     engines: {node: '>=22.20.0'}
     hasBin: true
 
@@ -528,7 +528,7 @@ packages:
 
 snapshots:
 
-  '@fission-ai/openspec@2.1.1':
+  '@fission-ai/openspec@2.2.0':
     dependencies:
       '@inquirer/core': 12.1.1
       '@inquirer/prompts': 8.8.1
