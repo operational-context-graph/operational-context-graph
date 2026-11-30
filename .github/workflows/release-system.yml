@@ -11,6 +11,15 @@ on:
   push:
     tags:
       - "v*.*.*"
+  # TEMPORARY (debugging): manual trigger to re-run the system release path
+  # against an existing tag without a new push event. Remove once release
+  # workflow debugging is done. See the "debug dispatch gate" step below.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing system release tag to run against (e.g. v0.0.1)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -20,11 +29,39 @@ jobs:
   detect:
     name: Detect Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       release_type: ${{ steps.parse.outputs.release_type }}
       version: ${{ steps.parse.outputs.version }}
       tag: ${{ steps.parse.outputs.tag }}
     steps:
+      # TEMPORARY (debugging): restrict manual dispatch to the delivery team.
+      # The real push-on-tag path is created by the ocg-repository-ops App, which
+      # arrives as event_name=push and is NOT gated here. This step only guards
+      # workflow_dispatch. It is a convenience gate, not a security boundary: the
+      # job already holds its permissions when this runs. Fails closed on any API
+      # error or non-active membership.
+      # TODO(release-debug): remove this step and the workflow_dispatch trigger
+      # once release workflow debugging is complete, or replace with an
+      # environment protection rule (required reviewers = delivery) if a manual
+      # path is kept.
+      - name: Debug dispatch gate (delivery team only)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORG: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          state=$(gh api \
+            "orgs/${ORG}/teams/delivery/memberships/${ACTOR}" \
+            --jq '.state' 2>/dev/null || true)
+          if [ "${state}" != "active" ]; then
+            echo "::error::Actor '${ACTOR}' is not an active member of the delivery team (membership state='${state:-none}'). Manual dispatch denied."
+            exit 1
+          fi
+          echo "Actor '${ACTOR}' is an active delivery team member. Proceeding."
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,7 +70,8 @@ jobs:
       - name: Parse release tag
         id: parse
         env:
-          TAG_REF: ${{ github.ref_name }}
+          # On push, the tag ref. On manual dispatch, the tag input.
+          TAG_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: scripts/parse-release-tag.sh "${TAG_REF}"
       - name: Log detected release
         env:
