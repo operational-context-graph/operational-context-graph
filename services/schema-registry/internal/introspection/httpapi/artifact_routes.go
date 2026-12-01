@@ -351,7 +351,7 @@ func (s *Server) writeArtifactBytes(c *gin.Context, schema, selected string, val
 }
 
 // descriptor delegates validated artifact metadata to the shared wire-model builder.
-func descriptor(value artifact.Descriptor, selected string) v1.ArtifactDescriptor {
+func descriptor(value model.Descriptor, selected string) v1.ArtifactDescriptor {
 	return BuildDescriptor(value, selected)
 }
 

@@ -36,20 +36,17 @@ type Result[T any] struct {
 	Value    T
 }
 
-// Descriptor is an artifact with its immutable resources and dependencies.
-type Descriptor = model.Descriptor
-
 // Page is one release-selected artifact page.
 type Page struct {
 	Current model.CurrentState
-	Items   []Descriptor
+	Items   []model.Descriptor
 }
 
 // SchemaPackage contains the selected schema and its bound context documents.
 // Documents remain raw JSON so boolean schemas preserve their exact JSON value.
 type SchemaPackage struct {
-	Schema   Descriptor
-	Contexts []Descriptor
+	Schema   model.Descriptor
+	Contexts []model.Descriptor
 }
 
 // SchemaStores resolves logical store assignments for one selected schema.
@@ -129,8 +126,8 @@ func (s *Service) GetReleaseArtifact(ctx context.Context, version, kind, artifac
 }
 
 // ReleaseDescriptor gets complete metadata scoped to one selected release.
-func (s *Service) ReleaseDescriptor(ctx context.Context, version, kind, artifactType string) (Result[Descriptor], error) {
-	var result Result[Descriptor]
+func (s *Service) ReleaseDescriptor(ctx context.Context, version, kind, artifactType string) (Result[model.Descriptor], error) {
+	var result Result[model.Descriptor]
 	current, err := s.read(ctx, version, func(readCtx context.Context, snapshot release.Snapshot) error {
 		value, err := snapshot.ReleaseArtifact(readCtx, version, kind, artifactType)
 		if err != nil {
@@ -144,7 +141,7 @@ func (s *Service) ReleaseDescriptor(ctx context.Context, version, kind, artifact
 		if err != nil {
 			return err
 		}
-		descriptor := Descriptor{Artifact: value, Resources: resources, Dependencies: dependencies}
+		descriptor := model.Descriptor{Artifact: value, Resources: resources, Dependencies: dependencies}
 		if value.Kind == "source-mapping" {
 			detail, err := snapshot.SourceMappingByRevision(readCtx, version, value.Revision)
 			if err != nil {
@@ -160,8 +157,8 @@ func (s *Service) ReleaseDescriptor(ctx context.Context, version, kind, artifact
 }
 
 // ImmutableDescriptor gets complete metadata without release-dependent links.
-func (s *Service) ImmutableDescriptor(ctx context.Context, revision string) (Result[Descriptor], error) {
-	var result Result[Descriptor]
+func (s *Service) ImmutableDescriptor(ctx context.Context, revision string) (Result[model.Descriptor], error) {
+	var result Result[model.Descriptor]
 	current, err := s.read(ctx, "", func(readCtx context.Context, snapshot release.Snapshot) error {
 		value, err := snapshot.Artifact(readCtx, revision)
 		if err != nil {
@@ -175,7 +172,7 @@ func (s *Service) ImmutableDescriptor(ctx context.Context, revision string) (Res
 		if err != nil {
 			return err
 		}
-		result.Value = Descriptor{Artifact: value, Resources: resources, Dependencies: dependencies}
+		result.Value = model.Descriptor{Artifact: value, Resources: resources, Dependencies: dependencies}
 		return nil
 	})
 	result.Current = current
@@ -190,7 +187,7 @@ func (s *Service) List(ctx context.Context, version string, filter model.Artifac
 		if err != nil {
 			return err
 		}
-		result.Items = make([]Descriptor, 0, len(items))
+		result.Items = make([]model.Descriptor, 0, len(items))
 		for _, value := range items {
 			resources, err := snapshot.Resources(readCtx, value.Revision)
 			if err != nil {
@@ -200,7 +197,7 @@ func (s *Service) List(ctx context.Context, version string, filter model.Artifac
 			if err != nil {
 				return err
 			}
-			descriptor := Descriptor{Artifact: value, Resources: resources, Dependencies: dependencies}
+			descriptor := model.Descriptor{Artifact: value, Resources: resources, Dependencies: dependencies}
 			if value.Kind == "source-mapping" {
 				detail, err := snapshot.SourceMappingByRevision(readCtx, version, value.Revision)
 				if err != nil {
@@ -231,7 +228,7 @@ func (s *Service) SchemaPackage(ctx context.Context, version, artifactType strin
 		if err != nil {
 			return err
 		}
-		contexts := make([]Descriptor, 0, len(bindings))
+		contexts := make([]model.Descriptor, 0, len(bindings))
 		seenContexts := make(map[string]struct{}, len(bindings))
 		for _, binding := range bindings {
 			if _, exists := seenContexts[binding.ContextRevision]; exists {
@@ -253,7 +250,7 @@ func (s *Service) SchemaPackage(ctx context.Context, version, artifactType strin
 			if err != nil {
 				return err
 			}
-			contexts = append(contexts, Descriptor{Artifact: contextArtifact, Resources: resources, Dependencies: dependencies})
+			contexts = append(contexts, model.Descriptor{Artifact: contextArtifact, Resources: resources, Dependencies: dependencies})
 		}
 		result.Value = SchemaPackage{Schema: schema, Contexts: contexts}
 		return nil
@@ -439,7 +436,7 @@ func assembleSourceMappingPackage(ctx context.Context, snapshot release.Snapshot
 	if err != nil {
 		return model.SourceMappingPackage{}, err
 	}
-	result.Schemas = []Descriptor{source}
+	result.Schemas = []model.Descriptor{source}
 	seenSchemas := map[string]bool{source.Artifact.Revision: true}
 	seenStores := make(map[string]bool)
 	for _, transformation := range mapping.Detail.Transformations {
@@ -512,10 +509,10 @@ func assembleSourceMappingPackage(ctx context.Context, snapshot release.Snapshot
 }
 
 // compactSchemaDocument removes JSON whitespace for generated packages without changing stored integrity metadata.
-func compactSchemaDocument(value Descriptor) (Descriptor, error) {
+func compactSchemaDocument(value model.Descriptor) (model.Descriptor, error) {
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, value.Artifact.Payload.Bytes); err != nil {
-		return Descriptor{}, postgres.ErrInconsistentState
+		return model.Descriptor{}, postgres.ErrInconsistentState
 	}
 	value.Artifact.Payload.Bytes = compact.Bytes()
 	return value, nil
@@ -549,7 +546,7 @@ func (s *Service) SourceMappings(ctx context.Context, version string, filter mod
 			}
 			if index == limit-1 {
 				// The final requested item is a pagination sentinel, not a response item requiring full enrichment.
-				mappings = append(mappings, model.SourceMapping{Descriptor: Descriptor{Artifact: item}})
+				mappings = append(mappings, model.SourceMapping{Descriptor: model.Descriptor{Artifact: item}})
 				break
 			}
 			mapping, err := loadSourceMapping(readCtx, snapshot, version, item.Type, schemas)
@@ -585,7 +582,7 @@ func (s *Service) SourceMappingPackages(ctx context.Context, version string, fil
 		schemas := make(schemaMetadataCache)
 		for index, item := range items {
 			if index == limit-1 {
-				result.Value = append(result.Value, model.SourceMappingPackage{Mapping: Descriptor{Artifact: item}})
+				result.Value = append(result.Value, model.SourceMappingPackage{Mapping: model.Descriptor{Artifact: item}})
 				break
 			}
 			mapping, err := loadSourceMapping(readCtx, snapshot, version, item.Type, schemas)
@@ -605,32 +602,32 @@ func (s *Service) SourceMappingPackages(ctx context.Context, version string, fil
 }
 
 // loadDescriptor resolves a release-selected artifact and loads its verified content and relationships.
-func loadDescriptor(ctx context.Context, snapshot release.Snapshot, version, kind, artifactType string) (Descriptor, error) {
+func loadDescriptor(ctx context.Context, snapshot release.Snapshot, version, kind, artifactType string) (model.Descriptor, error) {
 	value, err := snapshot.ReleaseArtifact(ctx, version, kind, artifactType)
 	if err != nil {
-		return Descriptor{}, err
+		return model.Descriptor{}, err
 	}
 	return loadDescriptorByArtifact(ctx, snapshot, version, value)
 }
 
 // loadDescriptorByArtifact checks payload integrity before loading resources, dependencies, and optional mapping details.
-func loadDescriptorByArtifact(ctx context.Context, snapshot release.Snapshot, version string, value model.Artifact) (Descriptor, error) {
+func loadDescriptorByArtifact(ctx context.Context, snapshot release.Snapshot, version string, value model.Artifact) (model.Descriptor, error) {
 	if !validPayload(value.Payload) {
-		return Descriptor{}, fmt.Errorf("artifact payload integrity: %w", postgres.ErrInconsistentState)
+		return model.Descriptor{}, fmt.Errorf("artifact payload integrity: %w", postgres.ErrInconsistentState)
 	}
 	resources, err := snapshot.Resources(ctx, value.Revision)
 	if err != nil {
-		return Descriptor{}, err
+		return model.Descriptor{}, err
 	}
 	dependencies, err := snapshot.Dependencies(ctx, value.Revision)
 	if err != nil {
-		return Descriptor{}, err
+		return model.Descriptor{}, err
 	}
-	descriptor := Descriptor{Artifact: value, Resources: resources, Dependencies: dependencies}
+	descriptor := model.Descriptor{Artifact: value, Resources: resources, Dependencies: dependencies}
 	if value.Kind == "source-mapping" {
 		detail, err := snapshot.SourceMappingByRevision(ctx, version, value.Revision)
 		if err != nil {
-			return Descriptor{}, sourceMappingDependencyError(err)
+			return model.Descriptor{}, sourceMappingDependencyError(err)
 		}
 		descriptor.SourceArtifactType = detail.SourceArtifactType
 	}
