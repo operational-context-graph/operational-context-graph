@@ -401,7 +401,7 @@ func TestDescriptorReadsPreserveCompleteMetadata(t *testing.T) {
 	page, err := service.List(t.Context(), "1.0.0", model.ArtifactFilter{}, nil, nil, 2)
 	require.NoError(t, err)
 	assert.Equal(t, snapshot.current, page.Current)
-	assert.Equal(t, []Descriptor{selected.Value}, page.Items)
+	assert.Equal(t, []model.Descriptor{selected.Value}, page.Items)
 	value, err := service.GetArtifact(t.Context(), "source-r1")
 	require.NoError(t, err)
 	assert.Equal(t, snapshot.artifacts["source-r1"], value.Value)

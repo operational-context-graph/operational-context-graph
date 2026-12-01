@@ -9,7 +9,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/introspection/artifact"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/model"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/pagination"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/storage/postgres"
@@ -194,7 +193,7 @@ func (s *Server) schemaContexts(c *gin.Context) {
 }
 
 // parsedDocument copies valid JSON without coercing boolean schemas or sharing the artifact's backing slice.
-func parsedDocument(value artifact.Descriptor) (json.RawMessage, error) {
+func parsedDocument(value model.Descriptor) (json.RawMessage, error) {
 	if !json.Valid(value.Artifact.Payload.Bytes) {
 		return nil, postgres.ErrInconsistentState
 	}
