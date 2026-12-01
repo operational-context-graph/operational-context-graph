@@ -20,6 +20,8 @@ jobs:
   detect:
     name: Detect Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       release_type: ${{ steps.parse.outputs.release_type }}
       version: ${{ steps.parse.outputs.version }}

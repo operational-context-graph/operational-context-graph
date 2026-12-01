@@ -18,6 +18,8 @@ jobs:
   detect:
     name: Detect Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       release_type: ${{ steps.parse.outputs.release_type }}
       component: ${{ steps.parse.outputs.component }}
@@ -93,5 +95,4 @@ jobs:
           DEV_TAG="dev.${COMMIT_DATE}-${HEAD_SHA:0:7}"
           src="${REGISTRY}/${SLUG}:${DEV_TAG}"
           ~/.local/bin/crane tag "${src}" "${VERSION}"
-          ~/.local/bin/crane tag "${src}" "${VERSION}-${HEAD_SHA:0:7}"
-          echo "Retagged ${src} → ${VERSION}, ${VERSION}-${HEAD_SHA:0:7}"
+          echo "Retagged ${src} → ${VERSION}"
