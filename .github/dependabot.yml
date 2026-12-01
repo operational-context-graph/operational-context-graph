@@ -1,0 +1,103 @@
+version: 2
+updates:
+  # GitHub Actions used by all workflows
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Root pnpm workspace
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm-root:
+        patterns: ["*"]
+
+  # Go modules
+  - package-ecosystem: gomod
+    directory: /gen/go
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      gomod-gen:
+        patterns: ["*"]
+
+  - package-ecosystem: gomod
+    directory: /services/connectors/inventory-connector
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      gomod-inventory-connector:
+        patterns: ["*"]
+
+  - package-ecosystem: gomod
+    directory: /services/data-ingestion
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      gomod-data-ingestion:
+        patterns: ["*"]
+
+  - package-ecosystem: gomod
+    directory: /services/inventory-store
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      gomod-inventory-store:
+        patterns: ["*"]
+
+  - package-ecosystem: gomod
+    directory: /services/telemetry-store
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      gomod-telemetry-store:
+        patterns: ["*"]
+
+  # Container base images
+  - package-ecosystem: docker
+    directory: /services/connectors/inventory-connector
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker
+    directory: /services/data-ingestion
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker
+    directory: /services/inventory-store
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker
+    directory: /services/telemetry-store
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
