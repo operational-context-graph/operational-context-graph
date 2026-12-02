@@ -62,6 +62,15 @@ ignore-packages:
   - modernc.org/sqlite # BSD-3-Clause
   - github.com/piprate/json-gold # Apache-2.0
 
+  # Greenhouse connector indirect dependencies — Apache-2.0 / known permissive,
+  # but Syft emits a LicenseRef-* hash it cannot map to a standard SPDX ID.
+  - github.com/prometheus/client_golang # Apache-2.0
+  - github.com/prometheus/client_model # Apache-2.0
+  - github.com/prometheus/common # Apache-2.0
+  - github.com/prometheus/procfs # Apache-2.0
+  - k8s.io/kube-openapi # Apache-2.0
+  - sigs.k8s.io/randfill # Apache-2.0
+
   # Node.js package manager
   - pnpm # MIT
   - "@pnpm/exe.*" # platform-specific binary distributions that lack SPDX metadata in the SBOM
