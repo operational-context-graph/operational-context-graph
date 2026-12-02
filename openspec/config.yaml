@@ -51,10 +51,13 @@ context: |
 rules:
   proposal:
     - Non-goals section is mandatory — at least one non-goal must be explicit.
-    - An open_questions section is mandatory for any requirement whose boundary behaviour
-      is not stated explicitly in the input. Do not silently assume answers.
-    - Concurrent access contract must appear as an explicit design decision, not implied.
-    - Language and sub-component assignment must be stated — do not leave it implicit.
+    - An open_questions section is mandatory for any requirement whose boundary
+      behaviour is not stated explicitly in the input. Do not silently assume
+      answers.
+    - Concurrent access contract must appear as an explicit design decision, not
+      implied.
+    - Language and sub-component assignment must be stated — do not leave it
+      implicit.
 
   specs:
     - |-
@@ -65,25 +68,28 @@ rules:
         (d) boundary input: empty, overflow, expired, max-size, capacity=1 (at least one each)
       A spec with ZERO error-path or boundary-path scenarios is INCOMPLETE and MUST be
       revised before proceeding to implementation.
-    - Every capability must have a testable success signal.
-      "works correctly" and "behaves as expected" do not qualify.
-    - Constraints must actually change a design decision.
-      Decorative constraints ("must be implemented in language X") are not permitted.
+    - Every capability must have a testable success signal. "works correctly"
+      and "behaves as expected" do not qualify.
+    - Constraints must actually change a design decision. Decorative constraints
+      ("must be implemented in language X") are not permitted.
     - At least one non-goal must be explicit per component spec.
-    - Gaps the input did not resolve MUST appear in an explicit open_questions section,
-      never silently assumed away.
-    - A spec with fewer WHEN/THEN scenarios than (number of requirements × 3) is likely
-      incomplete. Count and verify before finalising.
-    - Concurrent access — if any method modifies shared state, there MUST be a WHEN/THEN
-      scenario for two concurrent callers executing that method simultaneously — not just a note.
+    - Gaps the input did not resolve MUST appear in an explicit open_questions
+      section, never silently assumed away.
+    - A spec with fewer WHEN/THEN scenarios than (number of requirements x 3) is
+      likely incomplete. Count and verify before finalising.
+    - Concurrent access — if any method modifies shared state, there MUST be a
+      WHEN/THEN scenario for two concurrent callers executing that method
+      simultaneously — not just a note.
 
   tasks:
-    - Every task that implements a shared-state operation MUST have a corresponding
-      concurrency test task — not optional, not advisory.
-    - Boundary test tasks (null/nil input, empty input, single-entry, max-size) MUST appear
-      as explicit tasks, not folded into a generic "write tests" task.
+    - Every task that implements a shared-state operation MUST have a
+      corresponding concurrency test task — not optional, not advisory.
+    - Boundary test tasks (null/nil input, empty input, single-entry, max-size)
+      MUST appear as explicit tasks, not folded into a generic "write tests"
+      task.
     - Every task MUST identify the target language and sub-component.
-    - Proto contract changes MUST include a Buf regeneration task before any consumer tasks.
+    - Proto contract changes MUST include a Buf regeneration task before any
+      consumer tasks.
 
 operations:
   apply:
@@ -96,7 +102,8 @@ operations:
           - TypeScript: tsc --noEmit
         Must exit 0.
       - Run openspec spec validate --strict after all spec files are written.
-      - Every public method that modifies shared state MUST have a concurrency test.
+      - Every public method that modifies shared state MUST have a concurrency
+        test.
       - |-
         Run tests with concurrency/race detection enabled where the runtime supports it:
           - Go:         go test ./... -race
@@ -108,7 +115,7 @@ operations:
         standard tooling. Total coverage MUST be ≥90%.
       - |-
         Semantic review before declaring done:
-          1. WHEN/THEN scenario count >= (requirements × 3) — verify
+          1. WHEN/THEN scenario count >= (requirements x 3) — verify
           2. At least one concurrent-access test per shared-state method
           3. Boundary tests present: null/nil, empty, zero-value, max-capacity, single-entry
           4. open_questions either resolved in spec or surfaced as code comments
@@ -123,4 +130,7 @@ operations:
         change tier, then developer → code-reviewer → verification. High and Design
         tiers add security-reviewer as the final reviewer; Design tier adds
         architect → threat-modeler before implementation.
-      - Respect the repository layout and per-language build tooling documented in AGENTS.md.
+      - Respect the repository layout and per-language build tooling documented
+        in AGENTS.md.
+
+skillsScope: project
