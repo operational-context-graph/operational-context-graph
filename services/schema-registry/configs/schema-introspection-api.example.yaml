@@ -1,13 +1,46 @@
-# Supply database.url through secret-backed environment variables.
-# Choose database SSL through URL parameters; the service adds no TLS policy.
-# Omitted SSL parameters retain database-driver defaults.
 server:
+  # The HTTP listener address.
   host: 0.0.0.0
+  # The HTTP listener port.
   port: 8081
+  # The time limit for reading request headers.
+  read_header_timeout: 10s
+  # The time limit for reading an entire request, including its body.
+  read_timeout: 15s
+  # The time limit for writing a response.
+  write_timeout: 30s
+  # The time limit for waiting for the next keep-alive request.
+  idle_timeout: 60s
+  # The time limit for graceful HTTP server shutdown.
+  shutdown_timeout: 30s
 database:
+  # Required. Supply the PostgreSQL connection URL through the OCG_SCHEMA_INTROSPECTION_DATABASE__URL environment using
+  # a secret-backed environment variable. Choose the database SSL configuration through URL parameters; the service adds
+  # no TLS policy. Omitted SSL parameters retain database-driver defaults. The URL MUST include a host and username. The
+  # database user be a member of the 'schema_registry_api' role.
+  url: ~
+  # The minimum database pool size.
+  pool_min_connections: 0
+  # The maximum database pool size.
   pool_max_connections: 8
+  # The connections reserved for readiness probes.
   reserved_connections: 1
+  # The shared time limit for acquiring a connection and completing its read transaction. Also limits database startup.
+  acquire_timeout: 5s
+  # The time limit for a read transaction after connection acquisition. Also limits readiness probes and transaction
+  # rollback. The remaining acquisition budget can shorten this limit.
+  query_timeout: 5s
+  # The PostgreSQL execution time limit for each statement. The query time budget can shorten this limit.
+  statement_timeout: 5s
+  # The PostgreSQL wait limit for acquiring each lock. The query time budget can shorten this limit.
+  lock_timeout: 1s
+  # The time limit for waiting between statements in an open transaction. The query time budget can shorten this limit.
+  idle_in_transaction_timeout: 5s
 admission:
-  max_in_flight: 7
+  # Required. The maximum number of concurrent API requests. Additional requests receive HTTP status 429.
+  max_in_flight: ~
+  # The suggested retry delay for applicable HTTP 429 and 503 responses. Zero omits Retry-After.
+  retry_interval: 1s
 logging:
+  # The minimum application log severity.
   level: info
