@@ -23,45 +23,67 @@ const (
 
 // Config is the validated runtime configuration.
 type Config struct {
-	Server    ServerConfig    `koanf:"server"`
-	Database  DatabaseConfig  `koanf:"database"`
+	// Server configures the HTTP listener and request and shutdown timeouts.
+	Server ServerConfig `koanf:"server"`
+	// Database configures PostgreSQL connectivity, connection pool capacity, and transaction timeouts.
+	Database DatabaseConfig `koanf:"database"`
+	// Admission configures concurrent request limits and retry advice.
 	Admission AdmissionConfig `koanf:"admission"`
-	Logging   LoggingConfig   `koanf:"logging"`
+	// Logging configures log severity filtering.
+	Logging LoggingConfig `koanf:"logging"`
 }
 
 // ServerConfig bounds listener behavior and request and shutdown lifetimes.
 type ServerConfig struct {
-	Host              string        `koanf:"host" validate:"required"`
-	Port              int           `koanf:"port" validate:"min=1,max=65535"`
+	// Host is the address on which the HTTP server listens.
+	Host string `koanf:"host" validate:"required"`
+	// Port is the TCP port on which the HTTP server listens.
+	Port int `koanf:"port" validate:"min=1,max=65535"`
+	// ReadHeaderTimeout limits the time spent reading request headers.
 	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout" validate:"gt=0"`
-	ReadTimeout       time.Duration `koanf:"read_timeout" validate:"gt=0"`
-	WriteTimeout      time.Duration `koanf:"write_timeout" validate:"gt=0"`
-	IdleTimeout       time.Duration `koanf:"idle_timeout" validate:"gt=0"`
-	ShutdownTimeout   time.Duration `koanf:"shutdown_timeout" validate:"gt=0"`
+	// ReadTimeout limits the time spent reading an entire request, including its body.
+	ReadTimeout time.Duration `koanf:"read_timeout" validate:"gt=0"`
+	// WriteTimeout limits the time spent writing a response.
+	WriteTimeout time.Duration `koanf:"write_timeout" validate:"gt=0"`
+	// IdleTimeout limits the wait for the next request on a keep-alive connection.
+	IdleTimeout time.Duration `koanf:"idle_timeout" validate:"gt=0"`
+	// ShutdownTimeout limits the time allowed for graceful HTTP server shutdown.
+	ShutdownTimeout time.Duration `koanf:"shutdown_timeout" validate:"gt=0"`
 }
 
 // DatabaseConfig configures user-selected PostgreSQL transport and bounded read transactions.
 type DatabaseConfig struct {
-	URL                string `koanf:"url" validate:"required"`
-	PoolMinConnections int32  `koanf:"pool_min_connections" validate:"gte=0"`
-	PoolMaxConnections int32  `koanf:"pool_max_connections" validate:"gte=2"`
+	// URL is the absolute PostgreSQL connection URL, including the username and transport options.
+	URL string `koanf:"url" validate:"required"`
+	// PoolMinConnections is the minimum number of connections maintained by the database pool.
+	PoolMinConnections int32 `koanf:"pool_min_connections" validate:"gte=0"`
+	// PoolMaxConnections is the maximum number of connections allowed in the database pool.
+	PoolMaxConnections int32 `koanf:"pool_max_connections" validate:"gte=2"`
 	// ReservedConnections preserves pool capacity for readiness probes when API admission reaches its limit.
-	ReservedConnections      int32         `koanf:"reserved_connections" validate:"gte=1"`
-	AcquireTimeout           time.Duration `koanf:"acquire_timeout" validate:"gt=0"`
-	QueryTimeout             time.Duration `koanf:"query_timeout" validate:"gt=0"`
-	StatementTimeout         time.Duration `koanf:"statement_timeout" validate:"gt=0"`
-	LockTimeout              time.Duration `koanf:"lock_timeout" validate:"gt=0"`
+	ReservedConnections int32 `koanf:"reserved_connections" validate:"gte=1"`
+	// AcquireTimeout limits the wait to acquire a database connection.
+	AcquireTimeout time.Duration `koanf:"acquire_timeout" validate:"gt=0"`
+	// QueryTimeout limits the lifetime of a database read operation.
+	QueryTimeout time.Duration `koanf:"query_timeout" validate:"gt=0"`
+	// StatementTimeout limits statement execution time within PostgreSQL.
+	StatementTimeout time.Duration `koanf:"statement_timeout" validate:"gt=0"`
+	// LockTimeout limits the time a PostgreSQL statement waits to acquire a lock.
+	LockTimeout time.Duration `koanf:"lock_timeout" validate:"gt=0"`
+	// IdleInTransactionTimeout limits the time a PostgreSQL transaction remains idle between statements.
 	IdleInTransactionTimeout time.Duration `koanf:"idle_in_transaction_timeout" validate:"gt=0"`
 }
 
 // AdmissionConfig limits concurrent API requests and supplies retry advice for transient failures.
 type AdmissionConfig struct {
-	MaxInFlight   int           `koanf:"max_in_flight" validate:"gt=0"`
+	// MaxInFlight limits concurrent API requests to the unreserved database pool capacity.
+	MaxInFlight int `koanf:"max_in_flight" validate:"gt=0"`
+	// RetryInterval supplies the Retry-After delay for transient API failures.
 	RetryInterval time.Duration `koanf:"retry_interval" validate:"gte=0"`
 }
 
 // LoggingConfig controls severity filtering.
 type LoggingConfig struct {
+	// Level is the minimum log severity: debug, info, warn, or error.
 	Level string `koanf:"level" validate:"oneof=debug info warn error"`
 }
 
@@ -114,14 +136,22 @@ func LoadFromFile(path string) (*Config, error) {
 func defaults() *Config {
 	return &Config{
 		Server: ServerConfig{
-			Host: "0.0.0.0", Port: 8081, ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
-			IdleTimeout: 60 * time.Second, ShutdownTimeout: 30 * time.Second,
+			Host:              "0.0.0.0",
+			Port:              8081,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			ShutdownTimeout:   30 * time.Second,
 		},
 		Database: DatabaseConfig{
-			PoolMaxConnections: 8, ReservedConnections: 1, AcquireTimeout: 5 * time.Second,
-			QueryTimeout: 5 * time.Second, StatementTimeout: 5 * time.Second,
-			LockTimeout: time.Second, IdleInTransactionTimeout: 5 * time.Second,
+			PoolMaxConnections:       8,
+			ReservedConnections:      1,
+			AcquireTimeout:           5 * time.Second,
+			QueryTimeout:             5 * time.Second,
+			StatementTimeout:         5 * time.Second,
+			LockTimeout:              time.Second,
+			IdleInTransactionTimeout: 5 * time.Second,
 		},
 		Admission: AdmissionConfig{RetryInterval: time.Second},
 		Logging:   LoggingConfig{Level: "info"},
