@@ -344,13 +344,8 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
-      - name: Install tools (yq, skopeo)
-        env:
-          YQ_VERSION: "v4.44.6"
-          YQ_SHA256: "0c2b24e645b57d8e7c0566d18643a6d4f5580feeea3878127354a46f2a1e4598"
-        run: |
-          scripts/install-yq.sh "${YQ_VERSION}" "${YQ_SHA256}"
-          sudo apt-get install -y skopeo
+      - name: Install tools (skopeo)
+        run: sudo apt-get install -y skopeo
 
       - name: Write signing key
         env:
