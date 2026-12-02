@@ -108,7 +108,11 @@ jobs:
           V_TELEMETRY_STORE: ${{ inputs.version_telemetry_store }}
           VERSION: ${{ inputs.version }}
           CRANE_BIN: /home/runner/.local/bin/crane
+          # Each pin appends "<component-path>\t<version>\t<digest>" here; the
+          # changelog step renders these rows into the release version table.
+          PIN_ROWS_FILE: ${{ runner.temp }}/pin-rows.tsv
         run: |
+          : > "${PIN_ROWS_FILE}"
           scripts/pin-subchart-versions.sh "data-ingestion"      "services/data-ingestion"                  "${V_DATA_INGESTION}"
           scripts/pin-subchart-versions.sh "inventory-connector" "services/connectors/inventory-connector"  "${V_INVENTORY_CONNECTOR}"
           scripts/pin-subchart-versions.sh "inventory-store"     "services/inventory-store"                 "${V_INVENTORY_STORE}"
@@ -117,9 +121,22 @@ jobs:
       - name: Update changelog
         env:
           VERSION: ${{ inputs.version }}
+          PIN_ROWS_FILE: ${{ runner.temp }}/pin-rows.tsv
         run: |
           DATE=$(date -u +%Y-%m-%d)
-          SECTION="## [${VERSION}] - ${DATE}"
+          # Render the rows emitted by the pin step into a markdown table. The
+          # version and digest come from what was actually pinned, so the table
+          # cannot drift from the chart values even when a version input was
+          # left blank and resolved to the latest tag.
+          TABLE=$(
+            printf '| Component | Version | Digest |\n'
+            printf '| --- | --- | --- |\n'
+            while IFS=$'\t' read -r component version digest; do
+              [ -n "${component}" ] || continue
+              printf '| %s | %s | `%s` |\n' "${component}" "${version}" "${digest}"
+            done < "${PIN_ROWS_FILE}"
+          )
+          SECTION=$(printf '## [%s] - %s\n\n%s' "${VERSION}" "${DATE}" "${TABLE}")
           scripts/prepend-changelog.sh "${SECTION}"
 
       - name: Push release branch
