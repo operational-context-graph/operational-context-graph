@@ -1,4 +1,31 @@
 packages: []
 
+auditConfig:
+  ignoreGhsas:
+    # picomatch ReDoS via single-branch extglobs. Transitive dep of @fission-ai/openspec (devDep only).
+    # No patch available as of 2026-11-18. Never processes untrusted input at runtime.
+    # Revisit when a patched picomatch version ships.
+    - GHSA-fc5q-39xc-vjpf
+    # node-tar symlink/extraction vulnerabilities fixed in tar >=8.0.0. Transitive dep of
+    # @fission-ai/openspec>skills (devDep only). skills@1.8.1 requires tar@^7.5.22; upgrading
+    # to tar v8 violates that constraint. tar never processes untrusted archives at runtime.
+    # Revisit when skills ships a tar v8-compatible release.
+    - GHSA-25mm-r35j-6hgm
+    - GHSA-3wwj-8j6r-q339
+    - GHSA-4pf9-5fpx-xmr6
+    - GHSA-6wwr-g865-f46r
+    - GHSA-72fp-85cc-g945
+    - GHSA-7c32-79xj-j3jp
+    - GHSA-98v3-7xjr-fg83
+    - GHSA-ffhw-4r4q-5cwv
+    - GHSA-gvrf-jx37-rjv5
+    - GHSA-hqgx-p3r3-2cfg
+    - GHSA-jmj2-9c5q-vw73
+    - GHSA-mhqm-9wj8-w7r4
+    - GHSA-mpg7-vg3p-wc3m
+    - GHSA-p96f-8xj2-g85p
+    - GHSA-qv2w-fc3h-pm27
+    - GHSA-rgjp-p5j7-w36x
+    - GHSA-wpwg-r92p-fjjh
 overrides:
-  cross-spawn: "^7.1.0"
+  cross-spawn: "7.1.2"
