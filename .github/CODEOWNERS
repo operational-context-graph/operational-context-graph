@@ -11,17 +11,12 @@
 /.github/workflows/ @operational-context-graph/dev-ops
 /.github/workflows/codeql.yml @operational-context-graph/sec-ops
 /.github/labeler.yml @operational-context-graph/dev-ops
+/helm/ @operational-context-graph/dev-ops
 /renovate.json @operational-context-graph/sec-ops
 /.golangci.yml @operational-context-graph/sec-ops
+CHANGELOG.md @operational-context-graph/dev-ops
 
 # Agent harness and architecture guidance
 /AGENTS.md @operational-context-graph/dev-ops
 /CLAUDE.md @operational-context-graph/dev-ops
 /.claude/ @operational-context-graph/dev-ops
-
-# Helm charts. dev-ops owns packaging and the release image pins (tag + digest)
-# in values.yaml, which determine the bytes every release ships.
-/helm/ @operational-context-graph/dev-ops
-
-# Changelogs. Release automation writes these; dev-ops reviews the result.
-CHANGELOG.md @operational-context-graph/dev-ops
