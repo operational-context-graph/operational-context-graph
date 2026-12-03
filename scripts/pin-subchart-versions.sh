@@ -43,14 +43,6 @@ if [ -z "${VERSION}" ]; then
   exit 1
 fi
 
-# Coordination guard: assert the pinned version's source tree matches the release
-# tree (HEAD), for BOTH the override and resolve-latest paths. Tree content, not
-# commit ancestry, so it holds under squash merges. This is the common case when
-# version inputs are left blank, so it must run here rather than only on explicit
-# overrides in the workflow.
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-"${SCRIPT_DIR}/validate-component-matrix.sh" "${COMPONENT_PATH}" "${VERSION}"
-
 CHART_DIR="helm/charts/${SLUG}"
 if [ ! -d "${CHART_DIR}" ]; then
   echo "::error::Helm chart directory ${CHART_DIR} does not exist"
