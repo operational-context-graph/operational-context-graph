@@ -4,7 +4,7 @@ dependencies:
   version: 0.0.1
 - name: postgresql
   repository: oci://registry-1.docker.io/bitnamicharts
-  version: 18.12.30
+  version: 18.12.31
 - name: pgadmin
   repository: file://charts/pgadmin
   version: 0.0.1
@@ -23,5 +23,5 @@ dependencies:
 - name: otelcol
   repository: file://charts/otelcol
   version: 0.0.1
-digest: sha256:15833062dcc102d5c4ecf44d3ef39bbcd0f305ed23c6ab776bdeb07deb6bbfd6
-generated: "2026-12-01T23:35:59.384277027Z"
+digest: sha256:c2e23c02d01bea8a196e8b8fe03f37a53e59e8f00c4fb61f157eccaa4d6a3326
+generated: "2026-12-03T08:02:36.127956968Z"
