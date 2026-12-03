@@ -17,11 +17,17 @@
 #
 # Examples:
 #   SIGN_KEY=.ocm/ocg.key scripts/ocm-bundle.sh 1.2.3
+#   SIGN_KEY=.ocm/ocg.key scripts/ocm-bundle.sh dev.20260101-abc1234   # normalized to 0.0.0-dev.*
 #   SKIP_SIGN=1 scripts/ocm-bundle.sh 0.0.0-dev.20260101-abc1234
 
 set -euo pipefail
 
 VERSION="${1:?version argument required}"
+# OCM and helm both require strict semver. CI dev builds pass dev.YYYYMMDD-sha;
+# normalize to 0.0.0-dev.YYYYMMDD-sha so both tools accept it.
+if echo "$VERSION" | grep -qE '^dev\.'; then
+  VERSION="0.0.0-${VERSION}"
+fi
 SIGN_KEY="${SIGN_KEY:-/tmp/ocg-signing-key.pem}"
 SKIP_SIGN="${SKIP_SIGN:-0}"
 OCM_SERVICES="data-ingestion telemetry-store inventory-store inventory-connector"
@@ -36,8 +42,8 @@ for tool in ocm helm yq python3; do
   command -v "$tool" >/dev/null 2>&1 || { echo "error: $tool: not found" >&2; exit 1; }
 done
 
-if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+|^dev\.'; then
-  echo "error: VERSION '$VERSION' must start with X.Y.Z semver or 'dev.'" >&2
+if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
+  echo "error: VERSION '$VERSION' must be X.Y.Z semver (optionally with pre-release suffix)" >&2
   exit 1
 fi
 
@@ -76,18 +82,7 @@ echo "preflight: OK (VERSION=${VERSION} SKIP_SIGN=${SKIP_SIGN})"
 # ---------------------------------------------------------------------------
 
 helm dependency update helm/
-# helm package requires strict semver. For dev builds (dev.YYYYMMDD-sha),
-# prefix with 0.0.0- so helm accepts it; rename to the expected path afterwards.
-if echo "$VERSION" | grep -qE '^dev\.'; then
-  HELM_VERSION="0.0.0-${VERSION}"
-else
-  HELM_VERSION="$VERSION"
-fi
-helm package helm/ -d bin/ --version "$HELM_VERSION"
-# Rename so the constructor path bin/operational-context-graph-${VERSION}.tgz resolves.
-if [ "$HELM_VERSION" != "$VERSION" ]; then
-  mv "bin/operational-context-graph-${HELM_VERSION}.tgz" "bin/operational-context-graph-${VERSION}.tgz"
-fi
+helm package helm/ -d bin/ --version "$VERSION"
 
 {
   echo "version: \"${VERSION}\""
