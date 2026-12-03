@@ -17,5 +17,9 @@ configurations:
             properties:
               private_key_pem_file: /tmp/ocg-signing-key.pem
               public_key_pem_file: .ocm/ocg.pub.pem
+    repositories:
+      - repository:
+          type: DockerConfig/v1
+          dockerConfigFile: "~/.docker/config.json"
   - type: transfer.config.ocm.software/v1alpha1
     recursive: -1
