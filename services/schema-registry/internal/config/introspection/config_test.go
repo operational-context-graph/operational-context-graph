@@ -35,7 +35,7 @@ func TestLoadPrecedenceAndRedaction(t *testing.T) {
 	assert.Equal(t, 3, cfg.Admission.MaxInFlight)
 	assert.Equal(t, "info", cfg.Logging.Level)
 	assert.Equal(t, slog.LevelInfo, cfg.Logging.LogLevel())
-	assert.NotContains(t, values(cfg.Redacted()), "password")
+	assert.NotContains(t, cfg.Redacted()["database_host"], "password")
 }
 
 // TestLoadLoggingLevels verifies supported YAML levels and environment precedence.
@@ -240,7 +240,23 @@ func TestLoadReportsSourceAndDecodeFailures(t *testing.T) {
 	}
 	_, err := LoadFromFile(filepath.Join(t.TempDir(), "missing.yaml"))
 	require.ErrorIs(t, err, os.ErrNotExist)
-	assert.Empty(t, databaseHost("%"))
+}
+
+// TestDatabaseConfigHost verifies host extraction preserves ports and handles empty or malformed URLs.
+func TestDatabaseConfigHost(t *testing.T) {
+	for _, test := range []struct{ name, target, want string }{
+		{name: "host with port", target: "postgresql://registry@db.example.test:5432/registry?sslmode=verify-full", want: "db.example.test:5432"},
+		{name: "host without port", target: "postgresql://registry@db.example.test/registry", want: "db.example.test"},
+		{name: "IPv6 with port", target: "postgresql://registry@[::1]:5432/registry", want: "[::1]:5432"},
+		{name: "empty URL"},
+		{name: "malformed URL", target: "%"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := DatabaseConfig{URL: test.target}
+			assert.Equal(t, test.want, cfg.Host())
+			assert.Equal(t, test.want, (Config{Database: cfg}).Redacted()["database_host"])
+		})
+	}
 }
 
 // configWithDatabaseURL replaces the fixture URL without duplicating YAML keys or rewriting URL parameters.
@@ -256,10 +272,4 @@ func writeConfig(t *testing.T, contents string) string {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
 	return path
-}
-
-// values extracts only the redacted database hostname for password-text assertions;
-// it does not inspect other summary fields.
-func values(values map[string]any) string {
-	return values["database_host"].(string)
 }

@@ -1,4 +1,4 @@
-// Package introspection loads Schema Introspection API configuration.
+// Package introspection loads the application configuration for the Schema Introspection API.
 package introspection
 
 import (
@@ -73,6 +73,16 @@ type DatabaseConfig struct {
 	IdleInTransactionTimeout time.Duration `koanf:"idle_in_transaction_timeout" validate:"gt=0"`
 }
 
+// Host returns the database host, including any port, without user information or query parameters.
+// It returns an empty string if the URL cannot be parsed.
+func (c DatabaseConfig) Host() string {
+	parsed, err := url.Parse(c.URL)
+	if err != nil {
+		return ""
+	}
+	return parsed.Host
+}
+
 // AdmissionConfig limits concurrent API requests and supplies retry advice for transient failures.
 type AdmissionConfig struct {
 	// MaxInFlight limits concurrent API requests to the unreserved database pool capacity.
@@ -126,7 +136,7 @@ func LoadFromFile(path string) (*Config, error) {
 	if err := k.Unmarshal("", cfg); err != nil {
 		return nil, fmt.Errorf("decode configuration: %w", err)
 	}
-	if err := validate(cfg); err != nil {
+	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
 	return cfg, nil
@@ -159,33 +169,33 @@ func defaults() *Config {
 }
 
 // validate checks field constraints and reserves database capacity outside API admission.
-func validate(cfg *Config) error {
-	if err := validator.New().Struct(cfg); err != nil {
+func (c Config) validate() error {
+	if err := validator.New().Struct(c); err != nil {
 		return fmt.Errorf("validate configuration: %w", err)
 	}
-	if err := validateDatabase(cfg.Database); err != nil {
+	if err := c.Database.validate(); err != nil {
 		return err
 	}
-	if cfg.Admission.MaxInFlight > int(cfg.Database.PoolMaxConnections-cfg.Database.ReservedConnections) {
+	if c.Admission.MaxInFlight > int(c.Database.PoolMaxConnections-c.Database.ReservedConnections) {
 		// Reject oversubscription instead of allowing API traffic to starve readiness probes.
 		return fmt.Errorf("validate configuration: admission.max_in_flight exceeds unreserved database capacity")
 	}
 	return nil
 }
 
-// validateDatabase requires an absolute PostgreSQL URL and usable pool capacity, without assessing SSL policy.
-func validateDatabase(cfg DatabaseConfig) error {
-	parsed, err := url.Parse(cfg.URL)
+// validate requires an absolute PostgreSQL URL and usable pool capacity.
+func (c DatabaseConfig) validate() error {
+	parsed, err := url.Parse(c.URL)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User == nil || parsed.User.Username() == "" {
 		return fmt.Errorf("validate configuration: database.url must be an absolute PostgreSQL URL")
 	}
 	if parsed.Scheme != "postgres" && parsed.Scheme != "postgresql" {
 		return fmt.Errorf("validate configuration: database.url must use postgres or postgresql")
 	}
-	if cfg.PoolMinConnections > cfg.PoolMaxConnections {
+	if c.PoolMinConnections > c.PoolMaxConnections {
 		return fmt.Errorf("validate configuration: database pool minimum exceeds maximum")
 	}
-	if cfg.ReservedConnections >= cfg.PoolMaxConnections {
+	if c.ReservedConnections >= c.PoolMaxConnections {
 		return fmt.Errorf("validate configuration: database reserved connections exhaust the pool")
 	}
 	return nil
@@ -194,17 +204,11 @@ func validateDatabase(cfg DatabaseConfig) error {
 // Redacted returns a log-safe summary. It never exposes database credentials.
 func (c Config) Redacted() map[string]any {
 	return map[string]any{
-		"server_host": c.Server.Host, "server_port": c.Server.Port,
-		"database_host": databaseHost(c.Database.URL), "pool_max_connections": c.Database.PoolMaxConnections,
-		"reserved_connections": c.Database.ReservedConnections, "max_in_flight": c.Admission.MaxInFlight,
+		"server_host":          c.Server.Host,
+		"server_port":          c.Server.Port,
+		"database_host":        c.Database.Host(),
+		"pool_max_connections": c.Database.PoolMaxConnections,
+		"reserved_connections": c.Database.ReservedConnections,
+		"max_in_flight":        c.Admission.MaxInFlight,
 	}
-}
-
-// databaseHost extracts the hostname without retaining user information, ports, or query parameters.
-func databaseHost(target string) string {
-	parsed, err := url.Parse(target)
-	if err != nil {
-		return ""
-	}
-	return parsed.Host
 }
