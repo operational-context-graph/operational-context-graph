@@ -36,8 +36,8 @@ for tool in ocm helm yq python3; do
   command -v "$tool" >/dev/null 2>&1 || { echo "error: $tool: not found" >&2; exit 1; }
 done
 
-if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
-  echo "error: VERSION '$VERSION' must start with X.Y.Z semver" >&2
+if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+|^dev\.'; then
+  echo "error: VERSION '$VERSION' must start with X.Y.Z semver or 'dev.'" >&2
   exit 1
 fi
 
@@ -76,7 +76,18 @@ echo "preflight: OK (VERSION=${VERSION} SKIP_SIGN=${SKIP_SIGN})"
 # ---------------------------------------------------------------------------
 
 helm dependency update helm/
-helm package helm/ -d bin/ --version "$VERSION"
+# helm package requires strict semver. For dev builds (dev.YYYYMMDD-sha),
+# prefix with 0.0.0- so helm accepts it; rename to the expected path afterwards.
+if echo "$VERSION" | grep -qE '^dev\.'; then
+  HELM_VERSION="0.0.0-${VERSION}"
+else
+  HELM_VERSION="$VERSION"
+fi
+helm package helm/ -d bin/ --version "$HELM_VERSION"
+# Rename so the constructor path bin/operational-context-graph-${VERSION}.tgz resolves.
+if [ "$HELM_VERSION" != "$VERSION" ]; then
+  mv "bin/operational-context-graph-${HELM_VERSION}.tgz" "bin/operational-context-graph-${VERSION}.tgz"
+fi
 
 {
   echo "version: \"${VERSION}\""
