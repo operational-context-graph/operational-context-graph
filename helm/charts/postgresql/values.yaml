@@ -1,0 +1,30 @@
+enabled: true
+
+# CloudNativePG Cluster instances (≥3 for HA; 1 for dev)
+instances: 1
+
+image:
+  repository: ghcr.io/cloudnative-pg/postgresql
+  # PostgreSQL 18.2 (CloudNativePG default for operator 1.30.2)
+  tag: "18.2"
+  # sha256 for ghcr.io/cloudnative-pg/postgresql:18.2 (linux/amd64), verified 2026-11-30
+  digest: "sha256:1bc664e9e551f4ff1f43dc7d7c416162dbdf3ef52d1fab4a203aac50d7773bf3"
+
+database:
+  name: ocg
+  user: ocg
+  # Name of the Secret with key "password" for the database owner.
+  # CloudNativePG creates the user and sets the password from this secret.
+  userSecret: postgres-secret
+
+storage:
+  size: 10Gi
+  storageClass: ""
+
+resources:
+  requests:
+    cpu: "250m"
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi

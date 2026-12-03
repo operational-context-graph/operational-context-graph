@@ -10,8 +10,8 @@ dependencies:
     repository: file://charts/data-ingestion
     condition: data-ingestion.enabled
   - name: postgresql
-    version: 18.12.30
-    repository: oci://registry-1.docker.io/bitnamicharts
+    version: 0.0.1
+    repository: file://charts/postgresql
     condition: postgresql.enabled
   - name: pgadmin
     version: 0.0.1
