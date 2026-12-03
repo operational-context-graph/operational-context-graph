@@ -1,3 +1,13 @@
+## v0.0.2 (2026-12-03)
+
+### Features
+
+- *(Schema Registry)* Add parsing and validation logic for schema artifacts ([#182](https://github.com/operational-context-graph/operational-context-graph/pull/182))
+
+### Bug Fixes
+
+- *(Dependencies)* Update gomod non-major dependencies ([#186](https://github.com/operational-context-graph/operational-context-graph/pull/186))
+
 ## v0.0.1 (2026-11-26)
 
 ### Features
