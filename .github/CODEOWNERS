@@ -11,8 +11,10 @@
 /.github/workflows/ @operational-context-graph/dev-ops
 /.github/workflows/codeql.yml @operational-context-graph/sec-ops
 /.github/labeler.yml @operational-context-graph/dev-ops
+/helm/ @operational-context-graph/dev-ops
 /renovate.json @operational-context-graph/sec-ops
 /.golangci.yml @operational-context-graph/sec-ops
+CHANGELOG.md @operational-context-graph/dev-ops
 
 # Agent harness and architecture guidance
 /AGENTS.md @operational-context-graph/dev-ops
