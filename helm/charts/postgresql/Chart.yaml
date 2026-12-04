@@ -1,0 +1,9 @@
+apiVersion: v2
+name: postgresql
+description: Subchart that owns the CloudNativePG Cluster CR for the OCG relational store
+type: application
+version: 0.0.1
+appVersion: "18.2"
+maintainers:
+  - name: operational-context-graph
+    url: https://github.com/operational-context-graph/operational-context-graph

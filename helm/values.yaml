@@ -2,18 +2,27 @@ global: {}
 
 postgresql:
   enabled: true
-  auth:
-    existingSecret: postgres-secret
-    secretKeys:
-      adminPasswordKey: password
-    username: ocg
-    database: ocg
-  primary:
-    persistence:
-      size: 10Gi
-      storageClass: ""
-    extendedConfiguration: |
-      password_encryption = scram-sha-256
+  instances: 1
+  image:
+    repository: ghcr.io/cloudnative-pg/postgresql
+    tag: "18.2"
+    # sha256 for ghcr.io/cloudnative-pg/postgresql:18.2 (linux/amd64), verified 2026-11-30
+    digest: "sha256:1bc664e9e551f4ff1f43dc7d7c416162dbdf3ef52d1fab4a203aac50d7773bf3"
+  database:
+    name: ocg
+    user: ocg
+    # Secret must contain key "password" for the database owner.
+    userSecret: postgres-secret
+  storage:
+    size: 10Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: "250m"
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
 
 pgadmin:
   enabled: false
@@ -36,7 +45,8 @@ data-ingestion:
     type: ClusterIP
     port: 8080
   database:
-    host: ocg-postgresql
+    # CloudNativePG names the primary RW service <release>-postgresql-rw
+    host: ocg-postgresql-rw
     port: 5432
     name: ocg
     user: ocg
@@ -56,6 +66,20 @@ telemetry-store:
   env:
     # Set to "1" for a single-BE dev cluster.
     DORIS_REPLICATION_NUM: "3"
+
+inventory-store:
+  enabled: true
+  database:
+    # CloudNativePG names the primary RW service <release>-postgresql-rw
+    host: ocg-postgresql-rw
+    port: 5432
+    name: ocg
+    user: ocg
+    sslmode: require
+    maxconns: 25
+    passwordSecret:
+      name: postgres-secret
+      key: password
 
 doris:
   enabled: true
