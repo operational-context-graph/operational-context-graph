@@ -30,4 +30,4 @@ auditConfig:
     - GHSA-rgjp-p5j7-w36x
     - GHSA-wpwg-r92p-fjjh
 overrides:
-  cross-spawn: "7.1.2"
+  cross-spawn: "8.0.0"
