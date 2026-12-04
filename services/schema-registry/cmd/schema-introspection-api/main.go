@@ -1,4 +1,4 @@
-// Command schema-introspection-api serves read-only Schema Registry discovery.
+// Command schema-introspection-api serves the read-only Schema Introspection API of the Schema Registry.
 package main
 
 import (
@@ -19,7 +19,7 @@ import (
 func main() {
 	if err := run(); err != nil {
 		log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-		log.Error("schema introspection API exited", "error", err)
+		log.Error("Schema Introspection API exited", "error", err)
 		os.Exit(1)
 	}
 }
@@ -35,9 +35,12 @@ func run() error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.Logging.LogLevel()}))
 	slog.SetDefault(logger)
 
+	// Create the root context. The signal handler cancels it on SIGINT or SIGTERM,
+	// which starts a graceful shutdown of startup work and the HTTP server.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// Create database connection pool
 	startupCtx, cancel := context.WithTimeout(ctx, cfg.Database.AcquireTimeout)
 	pool, err := postgres.Open(startupCtx, cfg.Database)
 	cancel()
@@ -45,6 +48,7 @@ func run() error {
 		return err
 	}
 
+	// Create read-only store interface
 	store, err := pool.Store(postgres.Timeouts{
 		Acquire:           cfg.Database.AcquireTimeout,
 		Query:             cfg.Database.QueryTimeout,
@@ -57,8 +61,10 @@ func run() error {
 		return err
 	}
 	reader := release.NewPostgresReader(store)
+
+	// Start API server
 	server := httpapi.NewWithServices(*cfg, pool, release.New(reader), artifact.New(reader))
-	logger.Info("starting schema introspection API", "configuration", cfg.Redacted())
+	logger.Info("Starting Schema Introspection API", "configuration", cfg.Redacted())
 	if err := server.Run(ctx); err != nil {
 		return fmt.Errorf("run HTTP server: %w", err)
 	}
