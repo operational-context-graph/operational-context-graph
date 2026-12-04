@@ -28,9 +28,12 @@ import (
 // VerifyProjection directly compares an affected projection family with authoritative manifest and digest-verified descriptor data.
 // Missing, extra, and altered rows invalidate the complete response.
 func (s *Snapshot) VerifyProjection(ctx context.Context, schemaVersion string, family model.ProjectionFamily) error {
+	// Establish activated visibility before loading indexed rows or authoritative release evidence.
 	if err := requireActiveRelease(ctx, s.tx, schemaVersion); err != nil {
 		return err
 	}
+
+	// Read both representations within this transaction; database failures retain their operational causes.
 	actual, err := projectionRows(ctx, s.tx, schemaVersion, family)
 	if err != nil {
 		return err
@@ -39,6 +42,8 @@ func (s *Snapshot) VerifyProjection(ctx context.Context, schemaVersion string, f
 	if err != nil {
 		return err
 	}
+
+	// Parse authoritative bytes independently of producer metadata before deriving the requested comparison family.
 	parsed, err := manifest.Parse(manifestBytes)
 	if err != nil {
 		return fmt.Errorf("parse authoritative manifest: %w", ErrInconsistentState)
@@ -48,11 +53,14 @@ func (s *Snapshot) VerifyProjection(ctx context.Context, schemaVersion string, f
 		if family != model.ProjectionSourceMapping {
 			return err
 		}
+		// Mapping fields live in descriptors, so nonempty mapping families require digest-verified payloads as additional authority.
 		expected, err = sourceMappingProjectionRows(ctx, s.tx, parsed)
 		if err != nil {
 			return err
 		}
 	}
+
+	// Compare complete deterministic row sets; any missing, additional, or changed row invalidates the response.
 	if !slices.Equal(actual, expected) {
 		return fmt.Errorf("%w: %s projection differs", ErrInconsistentState, family)
 	}
@@ -62,6 +70,7 @@ func (s *Snapshot) VerifyProjection(ctx context.Context, schemaVersion string, f
 // verifyRevisionProjection checks the requested family in every activated release selecting a revision.
 // It returns ErrNotFound when no activated selection establishes visibility.
 func (s *Snapshot) verifyRevisionProjection(ctx context.Context, revision string, family model.ProjectionFamily) error {
+	// Find every activated release selecting this immutable revision, not merely the snapshot's current release.
 	rows, err := s.tx.Query(ctx, `
 SELECT DISTINCT selection.schema_version
 FROM schema_registry.release_artifacts AS selection
@@ -71,6 +80,8 @@ WHERE selection.artifact_revision = $1 AND release.activated_sequence IS NOT NUL
 		return fmt.Errorf("find artifact release selections: %w", err)
 	}
 	defer rows.Close()
+
+	// Materialize release coordinates and check terminal errors before reusing the transaction connection for verification.
 	versions := make([]string, 0)
 	for rows.Next() {
 		var schemaVersion string
@@ -84,6 +95,7 @@ WHERE selection.artifact_revision = $1 AND release.activated_sequence IS NOT NUL
 	}
 	// pgx permits only one active query on this transaction's connection.
 	rows.Close()
+	// No activated selection means no visibility; otherwise every selecting release must have a consistent projection.
 	if len(versions) == 0 {
 		return ErrNotFound
 	}
@@ -97,18 +109,24 @@ WHERE selection.artifact_revision = $1 AND release.activated_sequence IS NOT NUL
 
 // sourceMappingProjectionRows derives sorted mapping rows from digest-verified descriptor payloads selected by a manifest.
 func sourceMappingProjectionRows(ctx context.Context, tx pgx.Tx, value manifest.Manifest) ([]string, error) {
+	// Ignore nonmapping selections and derive rows only from descriptors explicitly selected by the authoritative manifest.
 	rows := make([]string, 0)
 	for _, item := range value.Artifacts {
 		if item.Kind != "source-mapping" {
 			continue
 		}
+
+		// Missing required descriptor bytes indicate corruption, while database failures preserve their original causes.
 		var payload []byte
-		if err := tx.QueryRow(ctx, `SELECT payload_bytes FROM schema_registry.artifacts WHERE artifact_revision = $1`, item.Revision).Scan(&payload); err != nil {
+		query := `SELECT payload_bytes FROM schema_registry.artifacts WHERE artifact_revision = $1`
+		if err := tx.QueryRow(ctx, query, item.Revision).Scan(&payload); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, fmt.Errorf("read source-mapping descriptor: %w", ErrInconsistentState)
 			}
 			return nil, fmt.Errorf("read source-mapping descriptor: %w", err)
 		}
+
+		// Bind parsing to the manifest's exact size and digest rather than trusting projected descriptor metadata.
 		if manifestDigest(payload) != item.Payload.Digest || int64(len(payload)) != item.Payload.Size {
 			return nil, ErrInconsistentState
 		}
@@ -116,12 +134,14 @@ func sourceMappingProjectionRows(ctx context.Context, tx pgx.Tx, value manifest.
 		if err != nil {
 			return nil, fmt.Errorf("parse source-mapping descriptor: %w", ErrInconsistentState)
 		}
+		// Resolve schema and program references before adding any rows from this mapping to the comparison set.
 		derived, err := mappingDescriptorProjection(value, item, descriptor)
 		if err != nil {
 			return nil, err
 		}
 		rows = append(rows, derived...)
 	}
+	// Normalize row order across mappings and transformation records for complete-set comparison.
 	sort.Strings(rows)
 	return rows, nil
 }
@@ -129,14 +149,18 @@ func sourceMappingProjectionRows(ctx context.Context, tx pgx.Tx, value manifest.
 // mappingDescriptorProjection resolves descriptor references against selected dependencies and program resources.
 // It rejects unused programs and encodes transformation ordinals so comparisons preserve execution order.
 func mappingDescriptorProjection(value manifest.Manifest, item artifact.Artifact, descriptor sourcemapping.Descriptor) ([]string, error) {
+	// Prevent a selected artifact from supplying a descriptor for another logical mapping identity.
 	if descriptor.ID != item.Type {
 		return nil, ErrInconsistentState
 	}
+
+	// Resolve references through declared dependencies and selected revisions; canonical targets also require compatible schema classes.
 	resolve := func(reference sourcemapping.SchemaReference, canonical bool) (string, error) {
 		for _, dependency := range item.Dependencies {
 			if dependency.Kind != "schema" || dependency.Type != reference.ID {
 				continue
 			}
+			// Honor explicit revision constraints and, for targets, the mapping's target release version.
 			if reference.Revision != "" && reference.Revision != dependency.Revision || canonical && reference.Version != "" && reference.Version != item.TargetSchema {
 				return "", ErrInconsistentState
 			}
@@ -151,8 +175,11 @@ func mappingDescriptorProjection(value manifest.Manifest, item artifact.Artifact
 		}
 		return "", ErrInconsistentState
 	}
+
+	// Track successful program bindings so unused declared programs cannot survive authoritative projection derivation.
 	referenced := make(map[string]bool)
 	bind := func(reference sourcemapping.ProgramReference) error {
+		// Require exact resource name and digest with a program role; program bytes remain opaque.
 		for _, resource := range item.Resources {
 			if resource.Name == reference.ProgramRef && resource.Role == "program" && resource.Digest == reference.ProgramDigest {
 				referenced[resource.Name] = true
@@ -161,6 +188,8 @@ func mappingDescriptorProjection(value manifest.Manifest, item artifact.Artifact
 		}
 		return ErrInconsistentState
 	}
+
+	// Resolve the source dependency and optional condition before building the mapping-level row.
 	source, err := resolve(descriptor.SourceSchema, false)
 	if err != nil {
 		return nil, err
@@ -172,7 +201,22 @@ func mappingDescriptorProjection(value manifest.Manifest, item artifact.Artifact
 		}
 		conditionName, conditionDigest = condition.ProgramRef, condition.ProgramDigest
 	}
-	rows := []string{projectionRow("mapping", item.Revision, descriptor.SourceSchema.ID, source, item.TargetSchema, descriptor.Engine.Language, descriptor.Engine.LanguageVersion, descriptor.Engine.ExecutionProfile, conditionName, conditionDigest)}
+	rows := []string{
+		projectionRow(
+			"mapping",
+			item.Revision,
+			descriptor.SourceSchema.ID,
+			source,
+			item.TargetSchema,
+			descriptor.Engine.Language,
+			descriptor.Engine.LanguageVersion,
+			descriptor.Engine.ExecutionProfile,
+			conditionName,
+			conditionDigest,
+		),
+	}
+
+	// Encode each transformation's original ordinal so comparison preserves descriptor execution order after sorting.
 	for ordinal, transformation := range descriptor.Programs.Transformations {
 		target, err := resolve(transformation.TargetSchema, true)
 		if err != nil {
@@ -183,6 +227,7 @@ func mappingDescriptorProjection(value manifest.Manifest, item artifact.Artifact
 		}
 		rows = append(rows, projectionRow("transformation", item.Revision, strconv.Itoa(ordinal), transformation.TargetSchema.ID, target, string(transformation.Cardinality), transformation.ProgramRef, transformation.ProgramDigest, "", ""))
 	}
+	// Every program resource must serve a condition or transformation; sharing a bound program remains valid.
 	for _, resource := range item.Resources {
 		if resource.Role == "program" && !referenced[resource.Name] {
 			return nil, ErrInconsistentState
@@ -193,8 +238,11 @@ func mappingDescriptorProjection(value manifest.Manifest, item artifact.Artifact
 
 // releaseManifestBytes loads authoritative bytes only for an activated release, returning ErrNotFound otherwise.
 func releaseManifestBytes(ctx context.Context, tx pgx.Tx, schemaVersion string) ([]byte, error) {
+	// Load exact authoritative bytes only when activation establishes release visibility.
 	var bytes []byte
-	err := tx.QueryRow(ctx, `SELECT manifest_bytes FROM schema_registry.releases WHERE schema_version = $1 AND activated_sequence IS NOT NULL`, schemaVersion).Scan(&bytes)
+	query := `SELECT manifest_bytes FROM schema_registry.releases WHERE schema_version = $1 AND activated_sequence IS NOT NULL`
+	err := tx.QueryRow(ctx, query, schemaVersion).Scan(&bytes)
+	// Keep invisible releases classified as absent without concealing operational read failures.
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -207,47 +255,56 @@ func releaseManifestBytes(ctx context.Context, tx pgx.Tx, schemaVersion string) 
 // manifestProjectionRows derives sorted comparison rows for fields embedded in an authoritative manifest.
 // Nonempty source-mapping families require descriptor bytes and return ErrInconsistentState here.
 func manifestProjectionRows(value manifest.Manifest, bytes []byte, family model.ProjectionFamily) ([]string, error) {
+	// Flatten the requested authoritative family into the same field sequence used by its indexed query.
 	rows := make([]string, 0)
 	switch family {
 	case model.ProjectionRelease:
+		// Normalize absent predecessor coordinates and derive the digest from the exact stored manifest bytes.
 		previousVersion, previousDigest := "", ""
 		if value.PreviousRelease != nil {
 			previousVersion, previousDigest = value.PreviousRelease.SchemaVersion, value.PreviousRelease.ManifestDigest
 		}
 		return []string{projectionRow(value.SchemaVersion, manifestDigest(bytes), previousVersion, previousDigest, value.Source.Repository, value.Source.Commit)}, nil
 	case model.ProjectionArtifact:
+		// Compare selected identity, classification, payload metadata, and normalized extension values together.
 		for _, item := range value.Artifacts {
 			rows = append(rows, projectionRow(string(item.Kind), item.Type, item.Revision, item.CreatedUnderSchemaVersion, string(item.SchemaClass), item.TargetSchema, item.CanonicalURI, item.Payload.MediaType, item.Payload.Digest, strconv.FormatInt(item.Payload.Size, 10), canonicalJSON(item.Extensions)))
 		}
 	case model.ProjectionResource:
+		// Retain owning revision coordinates so resources cannot migrate between otherwise similar artifact selections.
 		for _, item := range value.Artifacts {
 			for _, resource := range item.Resources {
 				rows = append(rows, projectionRow(item.Revision, resource.Name, string(resource.Role), resource.MediaType, resource.Digest, strconv.FormatInt(resource.Size, 10)))
 			}
 		}
 	case model.ProjectionDependency:
+		// Preserve each dependency's immutable target coordinates, not only its logical schema identity.
 		for _, item := range value.Artifacts {
 			for _, dependency := range item.Dependencies {
 				rows = append(rows, projectionRow(item.Revision, string(dependency.Kind), dependency.Type, dependency.Revision))
 			}
 		}
 	case model.ProjectionBinding:
+		// Expand each schema's context list into one comparison row per selected relationship.
 		for _, binding := range value.SchemaContextBindings {
 			for _, contextRevision := range binding.ContextRevisions {
 				rows = append(rows, projectionRow(binding.SchemaRevision, contextRevision))
 			}
 		}
 	case model.ProjectionURI:
+		// Include the optional resource name when comparing exact URI destinations.
 		for _, entry := range value.URICatalog {
 			rows = append(rows, projectionRow(entry.URI, entry.ArtifactRevision, entry.Resource))
 		}
 	case model.ProjectionStorage:
+		// Expand logical storage assignments without interpreting their physical placement.
 		for _, entry := range value.StorageCatalog {
 			for _, store := range entry.Stores {
 				rows = append(rows, projectionRow(entry.ArtifactType, string(store)))
 			}
 		}
 	case model.ProjectionSourceMapping:
+		// Empty mapping selections need no descriptor reads; nonempty selections trigger the caller's descriptor-based fallback.
 		for _, item := range value.Artifacts {
 			if item.Kind != "source-mapping" {
 				continue
@@ -259,18 +316,21 @@ func manifestProjectionRows(value manifest.Manifest, bytes []byte, family model.
 	default:
 		return nil, fmt.Errorf("unknown projection family %q", family)
 	}
+	// Normalize authoritative collection order before comparing it with indexed projection rows.
 	sort.Strings(rows)
 	return rows, nil
 }
 
 // manifestDigest returns the registry's lowercase, prefixed SHA-256 digest of exact bytes.
 func manifestDigest(bytes []byte) string {
+	// Hash original bytes without parsing or reformatting, then attach the registry's digest algorithm prefix.
 	sum := sha256.Sum256(bytes)
 	return "sha-256:" + hex.EncodeToString(sum[:])
 }
 
 // projectionRow hex-encodes fields before joining them, preserving boundaries even when fields contain delimiters.
 func projectionRow(fields ...string) string {
+	// Encode each field independently so delimiter characters and empty coordinates retain unambiguous boundaries.
 	encoded := make([]string, len(fields))
 	for index, field := range fields {
 		encoded[index] = hex.EncodeToString([]byte(field))
@@ -280,9 +340,12 @@ func projectionRow(fields ...string) string {
 
 // canonicalJSON normalizes extension values for projection comparison; nil maps and marshal failures produce an empty string.
 func canonicalJSON(value any) string {
+	// Treat absent values and typed nil maps identically before normalizing representable extension JSON.
 	if value == nil || (reflect.ValueOf(value).Kind() == reflect.Map && reflect.ValueOf(value).IsNil()) {
 		return ""
 	}
+
+	// Use deterministic JSON serialization; unsupported values share the helper's empty-string failure representation.
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return ""
@@ -292,16 +355,20 @@ func canonicalJSON(value any) string {
 
 // validBytes checks declared size, the 16 MiB artifact limit, and the digest of exact stored bytes.
 func validBytes(bytes []byte, size int64, digest string) bool {
+	// Reject size disagreement and profile-limit violations before hashing potentially large content.
 	if int64(len(bytes)) != size || size < 0 || size > 16*1024*1024 {
 		return false
 	}
+	// Compare the declared digest with the exact bytes, including valid empty content.
 	return manifestDigest(bytes) == digest
 }
 
 // requireActiveRelease returns ErrNotFound unless the selected release has an activation sequence.
 func requireActiveRelease(ctx context.Context, tx pgx.Tx, schemaVersion string) error {
+	// Check activation directly rather than allowing staged release rows to establish read visibility.
 	var active bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_registry.releases WHERE schema_version = $1 AND activated_sequence IS NOT NULL)`, schemaVersion).Scan(&active)
+	query := `SELECT EXISTS (SELECT 1 FROM schema_registry.releases WHERE schema_version = $1 AND activated_sequence IS NOT NULL)`
+	err := tx.QueryRow(ctx, query, schemaVersion).Scan(&active)
 	if err != nil {
 		return fmt.Errorf("check active release: %w", err)
 	}
@@ -313,6 +380,7 @@ func requireActiveRelease(ctx context.Context, tx pgx.Tx, schemaVersion string) 
 
 // projectionRows loads comparable indexed rows and normalizes extension JSON without losing numeric precision.
 func projectionRows(ctx context.Context, tx pgx.Tx, schemaVersion string, family model.ProjectionFamily) ([]string, error) {
+	// Resolve only a supported static query before passing the release coordinate as a bound parameter.
 	query, err := projectionQuery(family)
 	if err != nil {
 		return nil, err
@@ -322,6 +390,8 @@ func projectionRows(ctx context.Context, tx pgx.Tx, schemaVersion string, family
 		return nil, fmt.Errorf("read %s projection: %w", family, err)
 	}
 	defer rows.Close()
+
+	// Most families arrive as encoded strings; mapping queries return field arrays that need the same boundary encoding.
 	values := make([]string, 0)
 	for rows.Next() {
 		var value string
@@ -337,11 +407,13 @@ func projectionRows(ctx context.Context, tx pgx.Tx, schemaVersion string, family
 			return nil, fmt.Errorf("scan %s projection: %w", family, err)
 		}
 		if family == model.ProjectionArtifact {
+			// Artifact rows reserve the eleventh field for extension JSON that needs database-independent canonicalization.
 			fields := strings.Split(value, ":")
 			if len(fields) != 11 {
 				return nil, ErrInconsistentState
 			}
 			if fields[10] != "" {
+				// Decode the field's hex wrapper before normalizing JSON while preserving exact numeric literals.
 				raw, err := hex.DecodeString(fields[10])
 				if err != nil {
 					return nil, ErrInconsistentState
@@ -363,10 +435,12 @@ func projectionRows(ctx context.Context, tx pgx.Tx, schemaVersion string, family
 		}
 		values = append(values, value)
 	}
+	// Reject terminal failures before returning rows, even if all delivered values scanned successfully.
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate %s projection: %w", family, err)
 	}
 	if family == model.ProjectionSourceMapping {
+		// The mapping union has no database ordering; sort its encoded rows to match authoritative derivation.
 		sort.Strings(values)
 	}
 	return values, nil
@@ -374,6 +448,7 @@ func projectionRows(ctx context.Context, tx pgx.Tx, schemaVersion string, family
 
 // projectionQuery selects a static, fully qualified query for each supported projection family.
 func projectionQuery(family model.ProjectionFamily) (string, error) {
+	// Select code-owned SQL with matching field layouts; request values never choose table names or SQL fragments.
 	switch family {
 	case model.ProjectionRelease:
 		return `SELECT array_to_string(ARRAY[encode(convert_to(schema_version, 'UTF8'), 'hex'),encode(convert_to(manifest_digest, 'UTF8'), 'hex'),encode(convert_to(coalesce(previous_schema_version, ''), 'UTF8'), 'hex'),encode(convert_to(coalesce(previous_manifest_digest, ''), 'UTF8'), 'hex'),encode(convert_to(source_repository, 'UTF8'), 'hex'),encode(convert_to(source_commit, 'UTF8'), 'hex')], ':') FROM schema_registry.releases WHERE schema_version = $1`, nil
@@ -390,6 +465,7 @@ func projectionQuery(family model.ProjectionFamily) (string, error) {
 	case model.ProjectionStorage:
 		return `SELECT array_to_string(ARRAY[encode(convert_to(artifact_type, 'UTF8'), 'hex'),encode(convert_to(store, 'UTF8'), 'hex')], ':') FROM schema_registry.storage_catalog_entries WHERE schema_version = $1 ORDER BY artifact_type COLLATE "C", store COLLATE "C"`, nil
 	case model.ProjectionSourceMapping:
+		// Return detail and transformation field arrays together; the reader encodes and sorts both record types in Go.
 		return `SELECT ARRAY['mapping', mapping_revision, source_artifact_type, source_revision, target_schema_version, engine_language, engine_language_version, execution_profile, coalesce(condition_program_name, ''), coalesce(condition_program_digest, '')] FROM schema_registry.source_mapping_details WHERE schema_version = $1
 UNION ALL SELECT ARRAY['transformation', mapping_revision, ordinal::text, target_artifact_type, target_revision, cardinality, program_name, program_digest, '', ''] FROM schema_registry.source_mapping_transformations WHERE schema_version = $1`, nil
 	default:

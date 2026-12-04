@@ -14,6 +14,7 @@ import (
 
 // TestCollectionFailuresAfterVerifiedProjection checks later queries after visibility and projection checks succeed.
 func TestCollectionFailuresAfterVerifiedProjection(t *testing.T) {
+	// Pair each collection reader with valid downstream columns and the projection family it verifies first.
 	for _, test := range []struct {
 		name           string
 		family         model.ProjectionFamily
@@ -22,45 +23,95 @@ func TestCollectionFailuresAfterVerifiedProjection(t *testing.T) {
 		row            []any
 		read           func(context.Context, *Snapshot) error
 	}{
-		{name: "resources", family: model.ProjectionResource, revisionScoped: true, query: "SELECT resource.artifact_revision", row: []any{"revision", "program.bin", "program", "application/octet-stream", manifestDigest(nil), int64(0)}, read: func(ctx context.Context, s *Snapshot) error {
-			items, err := s.Resources(ctx, "revision")
-			if err != nil && items != nil {
-				return errors.New("partial resource result")
-			}
-			return err
-		}},
-		{name: "dependencies", family: model.ProjectionDependency, revisionScoped: true, query: "SELECT dependency.artifact_revision", row: []any{"revision", "schema", "device", "schema-r1"}, read: func(ctx context.Context, s *Snapshot) error {
-			items, err := s.Dependencies(ctx, "revision")
-			if err != nil && items != nil {
-				return errors.New("partial dependency result")
-			}
-			return err
-		}},
-		{name: "bindings", family: model.ProjectionBinding, query: "SELECT binding.schema_version", row: []any{"1.0.0", "schema-r1", "context-r1"}, read: func(ctx context.Context, s *Snapshot) error {
-			items, err := s.ContextBindings(ctx, "1.0.0", "schema-r1")
-			if err != nil && items != nil {
-				return errors.New("partial binding result")
-			}
-			return err
-		}},
-		{name: "stores", family: model.ProjectionStorage, query: "SELECT entry.schema_version, entry.artifact_type", row: []any{"1.0.0", "device", "data-center-inventory"}, read: func(ctx context.Context, s *Snapshot) error {
-			items, err := s.StorageEntries(ctx, "1.0.0", "device")
-			if err != nil && items != nil {
-				return errors.New("partial store result")
-			}
-			return err
-		}},
+		{
+			name:           "resources",
+			family:         model.ProjectionResource,
+			revisionScoped: true,
+			query:          "SELECT resource.artifact_revision",
+			row: []any{
+				"revision",
+				"program.bin",
+				"program",
+				"application/octet-stream",
+				manifestDigest(nil),
+				int64(0),
+			},
+			read: func(ctx context.Context, s *Snapshot) error {
+				// Detect any leaked resource slice instead of accepting an error alongside partial metadata.
+				items, err := s.Resources(ctx, "revision")
+				if err != nil && items != nil {
+					return errors.New("partial resource result")
+				}
+				return err
+			},
+		},
+		{
+			name:           "dependencies",
+			family:         model.ProjectionDependency,
+			revisionScoped: true,
+			query:          "SELECT dependency.artifact_revision",
+			row:            []any{"revision", "schema", "device", "schema-r1"},
+			read: func(ctx context.Context, s *Snapshot) error {
+				// Require complete failure rather than exposing dependency evidence from an unfinished read.
+				items, err := s.Dependencies(ctx, "revision")
+				if err != nil && items != nil {
+					return errors.New("partial dependency result")
+				}
+				return err
+			},
+		},
+		{
+			name:   "bindings",
+			family: model.ProjectionBinding,
+			query:  "SELECT binding.schema_version",
+			row:    []any{"1.0.0", "schema-r1", "context-r1"},
+			read: func(ctx context.Context, s *Snapshot) error {
+				// Check that failed binding reads do not return a partial relationship set.
+				items, err := s.ContextBindings(ctx, "1.0.0", "schema-r1")
+				if err != nil && items != nil {
+					return errors.New("partial binding result")
+				}
+				return err
+			},
+		},
+		{
+			name:   "stores",
+			family: model.ProjectionStorage,
+			query:  "SELECT entry.schema_version, entry.artifact_type",
+			row:    []any{"1.0.0", "device", "data-center-inventory"},
+			read: func(ctx context.Context, s *Snapshot) error {
+				// Check that failed placement reads do not return a partial storage assignment set.
+				items, err := s.StorageEntries(ctx, "1.0.0", "device")
+				if err != nil && items != nil {
+					return errors.New("partial store result")
+				}
+				return err
+			},
+		},
 	} {
 		for _, phase := range []string{"query", "scan", "iteration after row"} {
 			t.Run(test.name+"/"+phase, func(t *testing.T) {
+				// Arrange successful visibility and projection checks so failures exercise the later collection query.
 				cause := errors.New("downstream database failure")
 				tx := new(queryTestTx)
 				tx.Test(t)
 				if test.revisionScoped {
-					tx.On("QueryRow", mock.Anything, sqlContains("SELECT EXISTS (SELECT 1 FROM schema_registry.activated_revision_reachability"), []any{"revision"}).Return(valueRow(true)).Once()
-					tx.On("Query", mock.Anything, sqlContains("SELECT DISTINCT selection.schema_version"), []any{"revision"}).Return(&queryTestRows{values: [][]any{{"1.0.0"}}}, nil).Once()
+					tx.On(
+						"QueryRow",
+						mock.Anything,
+						sqlContains("SELECT EXISTS (SELECT 1 FROM schema_registry.activated_revision_reachability"),
+						[]any{"revision"},
+					).Return(valueRow(true)).Once()
+					tx.On(
+						"Query",
+						mock.Anything,
+						sqlContains("SELECT DISTINCT selection.schema_version"),
+						[]any{"revision"},
+					).Return(&queryTestRows{values: [][]any{{"1.0.0"}}}, nil).Once()
 				}
 				expectVerifiedProjection(t, tx, test.family)
+
+				// Fail query creation, the first scan, or terminal iteration after a valid row has already arrived.
 				rows := &queryTestRows{values: [][]any{test.row}}
 				if phase == "query" {
 					tx.On("Query", mock.Anything, sqlContains(test.query), mock.Anything).Return(nil, cause).Once()
@@ -72,6 +123,8 @@ func TestCollectionFailuresAfterVerifiedProjection(t *testing.T) {
 					}
 					tx.On("Query", mock.Anything, sqlContains(test.query), mock.Anything).Return(rows, nil).Once()
 				}
+
+				// Verify the original cause, cursor cleanup when allocated, and every expected database interaction.
 				err := test.read(t.Context(), &Snapshot{tx: tx})
 				require.ErrorIs(t, err, cause)
 				if phase != "query" {
@@ -85,8 +138,10 @@ func TestCollectionFailuresAfterVerifiedProjection(t *testing.T) {
 
 // TestMappingTransformationFailuresAfterVerifiedProjection checks later database failures and invalid transformation structure.
 func TestMappingTransformationFailuresAfterVerifiedProjection(t *testing.T) {
+	// Separate operational failures from structurally invalid transformation sets after authoritative verification succeeds.
 	for _, phase := range []string{"detail", "query", "scan", "iteration after row", "ordinal gap", "empty"} {
 		t.Run(phase, func(t *testing.T) {
+			// Start with a valid mapping detail and one zero-based transformation.
 			cause := errors.New("mapping query failed")
 			tx := new(queryTestTx)
 			tx.Test(t)
@@ -95,8 +150,14 @@ func TestMappingTransformationFailuresAfterVerifiedProjection(t *testing.T) {
 			if phase == "detail" {
 				detail = failingRow(cause)
 			}
-			tx.On("QueryRow", mock.Anything, sqlContains("SELECT detail.schema_version"), []any{"1.0.0", "mapping-r1"}).Return(detail).Once()
+			tx.On(
+				"QueryRow",
+				mock.Anything,
+				sqlContains("SELECT detail.schema_version"),
+				[]any{"1.0.0", "mapping-r1"},
+			).Return(detail).Once()
 			rows := &queryTestRows{values: [][]any{{0, "target", "target-r1", "one", "program.bin", manifestDigest(nil)}}}
+			// Do not expect transformation queries when detail loading fails; otherwise inject the selected later failure.
 			if phase != "detail" {
 				if phase == "query" {
 					tx.On("Query", mock.Anything, sqlContains("SELECT ordinal"), mock.Anything).Return(nil, cause).Once()
@@ -114,12 +175,15 @@ func TestMappingTransformationFailuresAfterVerifiedProjection(t *testing.T) {
 					tx.On("Query", mock.Anything, sqlContains("SELECT ordinal"), mock.Anything).Return(rows, nil).Once()
 				}
 			}
+
+			// Map ordinal gaps and absent transformations to inconsistent state while preserving operational causes unchanged.
 			value, err := (&Snapshot{tx: tx}).SourceMappingByRevision(t.Context(), "1.0.0", "mapping-r1")
 			want := cause
 			if phase == "ordinal gap" || phase == "empty" {
 				want = ErrInconsistentState
 			}
 			require.ErrorIs(t, err, want)
+			// Reject partial transformations and close any cursor created before the failure.
 			assert.Empty(t, value.Transformations)
 			if phase != "detail" && phase != "query" {
 				assert.True(t, rows.closed)
