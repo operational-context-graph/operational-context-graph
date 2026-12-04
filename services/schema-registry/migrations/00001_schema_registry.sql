@@ -226,8 +226,8 @@ CREATE TABLE schema_registry.activated_revision_reachability (
 -- +goose StatementBegin
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'schema_registry_api') THEN
-        CREATE ROLE schema_registry_api NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'schema_introspection_api') THEN
+        CREATE ROLE schema_introspection_api NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
     END IF;
 END;
 $$;
@@ -240,16 +240,16 @@ REVOKE ALL ON ALL FUNCTIONS IN SCHEMA schema_registry FROM PUBLIC;
 DO $$
 BEGIN
     EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
-    EXECUTE format('REVOKE ALL ON DATABASE %I FROM schema_registry_api', current_database());
-    EXECUTE format('GRANT CONNECT ON DATABASE %I TO schema_registry_api', current_database());
+    EXECUTE format('REVOKE ALL ON DATABASE %I FROM schema_introspection_api', current_database());
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO schema_introspection_api', current_database());
 END;
 $$;
 -- +goose StatementEnd
-GRANT USAGE ON SCHEMA schema_registry TO schema_registry_api;
-GRANT SELECT ON ALL TABLES IN SCHEMA schema_registry TO schema_registry_api;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA schema_registry FROM schema_registry_api;
+GRANT USAGE ON SCHEMA schema_registry TO schema_introspection_api;
+GRANT SELECT ON ALL TABLES IN SCHEMA schema_registry TO schema_introspection_api;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA schema_registry FROM schema_introspection_api;
 ALTER DEFAULT PRIVILEGES IN SCHEMA schema_registry REVOKE ALL ON TABLES FROM PUBLIC;
-ALTER DEFAULT PRIVILEGES IN SCHEMA schema_registry GRANT SELECT ON TABLES TO schema_registry_api;
+ALTER DEFAULT PRIVILEGES IN SCHEMA schema_registry GRANT SELECT ON TABLES TO schema_introspection_api;
 ALTER DEFAULT PRIVILEGES IN SCHEMA schema_registry REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 -- +goose Down

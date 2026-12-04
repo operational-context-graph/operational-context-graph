@@ -17,7 +17,7 @@ database:
   # Required. Supply the PostgreSQL connection URL through the OCG_SCHEMA_INTROSPECTION_DATABASE__URL environment using
   # a secret-backed environment variable. Choose the database SSL configuration through URL parameters; the service adds
   # no TLS policy. Omitted SSL parameters retain database-driver defaults. The URL MUST include a host and username. The
-  # database user be a member of the 'schema_registry_api' role.
+  # database user be a member of the 'schema_introspection_api' role.
   url: ~
   # The minimum database pool size.
   pool_min_connections: 0

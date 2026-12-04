@@ -31,7 +31,7 @@ All configuration values without a default must be provided through a static con
 
 
 The database connection URL `database.url` must include a host and username, and use the `postgres` or `postgresql` scheme.
-The database login must be a member of the `schema_registry_api` role.
+The database login MUST be a member of the `schema_introspection_api` role.
 
 | Admission | Type | Default |
 | --- | --- | --- |

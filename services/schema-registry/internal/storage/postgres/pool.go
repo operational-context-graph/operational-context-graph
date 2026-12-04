@@ -11,7 +11,7 @@ import (
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/config/introspection"
 )
 
-const runtimeRole = "schema_registry_api"
+const runtimeRole = "schema_introspection_api"
 
 // ReadinessChecker performs the bounded query used by the readiness probe.
 type ReadinessChecker interface {
