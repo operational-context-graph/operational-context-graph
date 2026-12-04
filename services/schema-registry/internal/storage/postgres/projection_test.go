@@ -22,35 +22,69 @@ import (
 	sourcemapping "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/source-mapping"
 )
 
-/*
-Mapping projection contract scope
-
-Each case creates fresh source, target, mapping, and descriptor values.
-The fixture intentionally shares one opaque resource between its condition and transformation.
-Valid projections preserve exact rows and represent condition absence through empty binding fields.
-Each invalid case changes one identity, dependency, target, or program binding.
-Any inconsistency rejects the complete projection without exposing partial rows.
-
-Program resources remain opaque throughout these tests.
-No test interprets or executes condition or transformation bytes.
-The tests use only caller-owned inputs and require no database or container.
-*/
-
 // projectionMappingFixture builds fresh inputs with one condition and transformation sharing an opaque program resource.
 // Each caller owns its slices and pointers, so mutation cases remain independent.
 func projectionMappingFixture() (manifest.Manifest, artifact.Artifact, sourcemapping.Descriptor) {
-	program := sourcemapping.ProgramReference{ProgramRef: "shared.bin", ProgramDigest: manifestDigest([]byte("opaque"))}
-	source := artifact.Artifact{Kind: artifact.KindSchema, Type: "incoming", Revision: "source-r1", SchemaClass: artifact.SchemaClassSource}
-	target := artifact.Artifact{Kind: artifact.KindSchema, Type: "device", Revision: "target-r1", SchemaClass: artifact.SchemaClassEntity}
-	item := artifact.Artifact{
-		Kind: artifact.KindSourceMapping, Type: "device-mapping", Revision: "mapping-r1", TargetSchema: "1.0.0",
-		Dependencies: []artifact.Dependency{{Kind: source.Kind, Type: source.Type, Revision: source.Revision}, {Kind: target.Kind, Type: target.Type, Revision: target.Revision}},
-		Resources:    []artifact.Resource{{Name: program.ProgramRef, Role: "program", Descriptor: artifact.Descriptor{Digest: program.ProgramDigest}}},
+	// Give source and canonical target schemas distinct identities while sharing one opaque program binding.
+	program := sourcemapping.ProgramReference{
+		ProgramRef:    "shared.bin",
+		ProgramDigest: manifestDigest([]byte("opaque")),
 	}
+	source := artifact.Artifact{
+		Kind:        artifact.KindSchema,
+		Type:        "incoming",
+		Revision:    "source-r1",
+		SchemaClass: artifact.SchemaClassSource,
+	}
+	target := artifact.Artifact{
+		Kind:        artifact.KindSchema,
+		Type:        "device",
+		Revision:    "target-r1",
+		SchemaClass: artifact.SchemaClassEntity,
+	}
+
+	// Declare exact schema dependencies and the program resource selected by both descriptor execution phases.
+	item := artifact.Artifact{
+		Kind:         artifact.KindSourceMapping,
+		Type:         "device-mapping",
+		Revision:     "mapping-r1",
+		TargetSchema: "1.0.0",
+		Dependencies: []artifact.Dependency{
+			{
+				Kind:     source.Kind,
+				Type:     source.Type,
+				Revision: source.Revision,
+			},
+			{
+				Kind:     target.Kind,
+				Type:     target.Type,
+				Revision: target.Revision,
+			},
+		},
+		Resources: []artifact.Resource{
+			{
+				Name:   program.ProgramRef,
+				Role:   "program",
+				Digest: program.ProgramDigest,
+			},
+		},
+	}
+
+	// Align descriptor identity, engine, source, condition, and target references with the selected artifact metadata.
 	descriptor := sourcemapping.Descriptor{
-		ID: item.Type, SourceSchema: sourcemapping.SchemaReference{ID: source.Type, Revision: source.Revision},
-		Engine:   sourcemapping.Engine{Language: "opaque", LanguageVersion: "1.0.0", ExecutionProfile: "publisher"},
-		Programs: sourcemapping.Programs{Condition: &program, Transformations: []sourcemapping.Transformation{{ProgramReference: program, TargetSchema: sourcemapping.SchemaReference{ID: target.Type, Version: item.TargetSchema}, Cardinality: sourcemapping.CardinalityOne}}},
+		ID:           item.Type,
+		SourceSchema: sourcemapping.SchemaReference{ID: source.Type, Revision: source.Revision},
+		Engine:       sourcemapping.Engine{Language: "opaque", LanguageVersion: "1.0.0", ExecutionProfile: "publisher"},
+		Programs: sourcemapping.Programs{
+			Condition: &program,
+			Transformations: []sourcemapping.Transformation{
+				{
+					ProgramReference: program,
+					TargetSchema:     sourcemapping.SchemaReference{ID: target.Type, Version: item.TargetSchema},
+					Cardinality:      sourcemapping.CardinalityOne,
+				},
+			},
+		},
 	}
 	return manifest.Manifest{SchemaVersion: "1.0.0", Artifacts: []artifact.Artifact{source, target, item}}, item, descriptor
 }
@@ -58,15 +92,20 @@ func projectionMappingFixture() (manifest.Manifest, artifact.Artifact, sourcemap
 // TestMappingProjectionPreservesSharedBindings verifies exact projection rows for shared condition and transformation resources.
 // Removing the optional condition clears only its projected binding fields.
 func TestMappingProjectionPreservesSharedBindings(t *testing.T) {
+	// Derive projection rows for one program shared by a condition and transformation.
 	t.Parallel()
 	value, item, descriptor := projectionMappingFixture()
 	rows, err := mappingDescriptorProjection(value, item, descriptor)
 	require.NoError(t, err)
+
+	// Assert every projected coordinate, including the semantic transformation ordinal and both copies of the shared digest.
 	digest := item.Resources[0].Digest
 	require.Equal(t, []string{
 		projectionRow("mapping", "mapping-r1", "incoming", "source-r1", "1.0.0", "opaque", "1.0.0", "publisher", "shared.bin", digest),
 		projectionRow("transformation", "mapping-r1", "0", "device", "target-r1", "one", "shared.bin", digest, "", ""),
 	}, rows)
+
+	// Remove only the optional condition; its empty projected fields must not invalidate the still-referenced program.
 	descriptor.Programs.Condition = nil
 	rows, err = mappingDescriptorProjection(value, item, descriptor)
 	require.NoError(t, err)
@@ -76,53 +115,105 @@ func TestMappingProjectionPreservesSharedBindings(t *testing.T) {
 // TestMappingProjectionRejectsInconsistentBindings changes one identity, dependency, target, or program binding per case.
 // Every inconsistency returns the stable error without exposing partial projection rows.
 func TestMappingProjectionRejectsInconsistentBindings(t *testing.T) {
+	// Define isolated identity, dependency, target-class, and program-reference violations against a consistent baseline.
 	t.Parallel()
 	for _, test := range []struct {
 		name   string
 		mutate func(*manifest.Manifest, *artifact.Artifact, *sourcemapping.Descriptor)
 	}{
-		{name: "mapping identity", mutate: func(_ *manifest.Manifest, _ *artifact.Artifact, descriptor *sourcemapping.Descriptor) {
-			descriptor.ID = "other"
-		}},
-		{name: "missing source dependency", mutate: func(_ *manifest.Manifest, item *artifact.Artifact, _ *sourcemapping.Descriptor) {
-			item.Dependencies = item.Dependencies[1:]
-		}},
-		{name: "source revision mismatch", mutate: func(_ *manifest.Manifest, _ *artifact.Artifact, descriptor *sourcemapping.Descriptor) {
-			descriptor.SourceSchema.Revision = "other-r1"
-		}},
-		{name: "source not selected", mutate: func(value *manifest.Manifest, _ *artifact.Artifact, _ *sourcemapping.Descriptor) {
-			value.Artifacts = value.Artifacts[1:]
-		}},
-		{name: "target not canonical", mutate: func(value *manifest.Manifest, _ *artifact.Artifact, _ *sourcemapping.Descriptor) {
-			value.Artifacts[1].SchemaClass = artifact.SchemaClassSource
-		}},
-		{name: "target version mismatch", mutate: func(_ *manifest.Manifest, _ *artifact.Artifact, descriptor *sourcemapping.Descriptor) {
-			descriptor.Programs.Transformations[0].TargetSchema.Version = "2.0.0"
-		}},
-		{name: "missing target dependency", mutate: func(_ *manifest.Manifest, item *artifact.Artifact, _ *sourcemapping.Descriptor) {
-			item.Dependencies = item.Dependencies[:1]
-		}},
-		{name: "condition name mismatch", mutate: func(_ *manifest.Manifest, _ *artifact.Artifact, descriptor *sourcemapping.Descriptor) {
-			descriptor.Programs.Condition.ProgramRef = "missing.bin"
-		}},
-		{name: "condition digest mismatch", mutate: func(_ *manifest.Manifest, _ *artifact.Artifact, descriptor *sourcemapping.Descriptor) {
-			descriptor.Programs.Condition.ProgramDigest = manifestDigest(nil)
-		}},
-		{name: "resource role mismatch", mutate: func(_ *manifest.Manifest, item *artifact.Artifact, _ *sourcemapping.Descriptor) {
-			item.Resources[0].Role = "metadata"
-		}},
-		{name: "transformation program mismatch", mutate: func(_ *manifest.Manifest, _ *artifact.Artifact, descriptor *sourcemapping.Descriptor) {
-			descriptor.Programs.Transformations[0].ProgramRef = "missing.bin"
-		}},
-		{name: "unreferenced program", mutate: func(_ *manifest.Manifest, item *artifact.Artifact, _ *sourcemapping.Descriptor) {
-			extra := item.Resources[0]
-			extra.Name = "unused.bin"
-			item.Resources = append(item.Resources, extra)
-		}},
+		{
+			name: "mapping identity",
+			mutate: func(_ *manifest.Manifest, _ *artifact.Artifact, descriptor *sourcemapping.Descriptor) {
+				// Make descriptor identity disagree with its selected mapping type.
+				descriptor.ID = "other"
+			},
+		},
+		{
+			name: "missing source dependency",
+			mutate: func(_ *manifest.Manifest, item *artifact.Artifact, _ *sourcemapping.Descriptor) {
+				// Leave the source selected but remove the mapping's declaration of that dependency.
+				item.Dependencies = item.Dependencies[1:]
+			},
+		},
+		{
+			name: "source revision mismatch",
+			mutate: func(_ *manifest.Manifest, _ *artifact.Artifact, descriptor *sourcemapping.Descriptor) {
+				// Retain the source type while pointing the descriptor at an undeclared revision.
+				descriptor.SourceSchema.Revision = "other-r1"
+			},
+		},
+		{
+			name: "source not selected",
+			mutate: func(value *manifest.Manifest, _ *artifact.Artifact, _ *sourcemapping.Descriptor) {
+				// Keep the declared dependency but remove its source revision from release selections.
+				value.Artifacts = value.Artifacts[1:]
+			},
+		},
+		{
+			name: "target not canonical",
+			mutate: func(value *manifest.Manifest, _ *artifact.Artifact, _ *sourcemapping.Descriptor) {
+				// Change the selected target to a source class that cannot serve as a canonical transformation target.
+				value.Artifacts[1].SchemaClass = artifact.SchemaClassSource
+			},
+		},
+		{
+			name: "target version mismatch",
+			mutate: func(_ *manifest.Manifest, _ *artifact.Artifact, descriptor *sourcemapping.Descriptor) {
+				// Explicitly request a target version different from the mapping artifact's target release.
+				descriptor.Programs.Transformations[0].TargetSchema.Version = "2.0.0"
+			},
+		},
+		{
+			name: "missing target dependency",
+			mutate: func(_ *manifest.Manifest, item *artifact.Artifact, _ *sourcemapping.Descriptor) {
+				// Retain source evidence while removing the transformation target dependency.
+				item.Dependencies = item.Dependencies[:1]
+			},
+		},
+		{
+			name: "condition name mismatch",
+			mutate: func(_ *manifest.Manifest, _ *artifact.Artifact, descriptor *sourcemapping.Descriptor) {
+				// Point the condition at a program name absent from declared resources.
+				descriptor.Programs.Condition.ProgramRef = "missing.bin"
+			},
+		},
+		{
+			name: "condition digest mismatch",
+			mutate: func(_ *manifest.Manifest, _ *artifact.Artifact, descriptor *sourcemapping.Descriptor) {
+				// Keep the resource name but break its exact digest binding.
+				descriptor.Programs.Condition.ProgramDigest = manifestDigest(nil)
+			},
+		},
+		{
+			name: "resource role mismatch",
+			mutate: func(_ *manifest.Manifest, item *artifact.Artifact, _ *sourcemapping.Descriptor) {
+				// A matching name and digest cannot authorize a resource without the program role.
+				item.Resources[0].Role = "metadata"
+			},
+		},
+		{
+			name: "transformation program mismatch",
+			mutate: func(_ *manifest.Manifest, _ *artifact.Artifact, descriptor *sourcemapping.Descriptor) {
+				// Leave condition binding valid while breaking the transformation's program reference.
+				descriptor.Programs.Transformations[0].ProgramRef = "missing.bin"
+			},
+		},
+		{
+			name: "unreferenced program",
+			mutate: func(_ *manifest.Manifest, item *artifact.Artifact, _ *sourcemapping.Descriptor) {
+				// Add otherwise valid program metadata that no descriptor phase references.
+				extra := item.Resources[0]
+				extra.Name = "unused.bin"
+				item.Resources = append(item.Resources, extra)
+			},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// Mutate fresh caller-owned inputs so each rejection exercises only its designated inconsistency.
 			value, item, descriptor := projectionMappingFixture()
 			test.mutate(&value, &item, &descriptor)
+
+			// Reject the complete projection rather than returning rows derived before the invalid reference was encountered.
 			rows, err := mappingDescriptorProjection(value, item, descriptor)
 			require.ErrorIs(t, err, ErrInconsistentState)
 			require.Nil(t, rows, "invalid projections must not expose partial rows")
@@ -132,6 +223,7 @@ func TestMappingProjectionRejectsInconsistentBindings(t *testing.T) {
 
 // TestDirectProjectionRows verifies empty, single-row, missing, extra, and altered projections without separate evidence queries.
 func TestDirectProjectionRows(t *testing.T) {
+	// Cover valid empty and populated families alongside missing, duplicate, altered, and unexpected indexed rows.
 	t.Parallel()
 	for _, test := range []struct {
 		name   string
@@ -144,26 +236,53 @@ func TestDirectProjectionRows(t *testing.T) {
 		{name: "empty resources", family: model.ProjectionResource},
 		{name: "empty dependencies", family: model.ProjectionDependency},
 		{name: "empty mappings", family: model.ProjectionSourceMapping},
-		{name: "missing release row", family: model.ProjectionRelease, mutate: func(rows *queryTestRows) {
-			rows.values = nil
-		}, want: ErrInconsistentState},
-		{name: "extra release row", family: model.ProjectionRelease, mutate: func(rows *queryTestRows) {
-			rows.values = append(rows.values, rows.values[0])
-		}, want: ErrInconsistentState},
-		{name: "altered release row", family: model.ProjectionRelease, mutate: func(rows *queryTestRows) {
-			rows.values[0][0] = projectionRow("altered")
-		}, want: ErrInconsistentState},
-		{name: "unexpected binding", family: model.ProjectionBinding, mutate: func(rows *queryTestRows) {
-			rows.values = [][]any{{projectionRow("unexpected-schema", "unexpected-context")}}
-		}, want: ErrInconsistentState},
+		{
+			name:   "missing release row",
+			family: model.ProjectionRelease,
+			mutate: func(rows *queryTestRows) {
+				// Remove required release evidence while keeping the authoritative manifest unchanged.
+				rows.values = nil
+			},
+			want: ErrInconsistentState,
+		},
+		{
+			name:   "extra release row",
+			family: model.ProjectionRelease,
+			mutate: func(rows *queryTestRows) {
+				// Duplicate a matching row to prove comparison checks complete multiplicity, not only row membership.
+				rows.values = append(rows.values, rows.values[0])
+			},
+			want: ErrInconsistentState,
+		},
+		{
+			name:   "altered release row",
+			family: model.ProjectionRelease,
+			mutate: func(rows *queryTestRows) {
+				// Replace a valid indexed value without modifying authoritative release bytes.
+				rows.values[0][0] = projectionRow("altered")
+			},
+			want: ErrInconsistentState,
+		},
+		{
+			name:   "unexpected binding",
+			family: model.ProjectionBinding,
+			mutate: func(rows *queryTestRows) {
+				// Add a relationship absent from the authoritative initial manifest.
+				rows.values = [][]any{{projectionRow("unexpected-schema", "unexpected-context")}}
+			},
+			want: ErrInconsistentState,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// Arrange matching authority and indexed rows before applying the optional disagreement.
 			tx := new(queryTestTx)
 			tx.Test(t)
 			rows := expectVerifiedProjection(t, tx, test.family)
 			if test.mutate != nil {
 				test.mutate(rows)
 			}
+
+			// Verify the expected integrity classification, complete mock usage, and row-cursor cleanup.
 			err := (&Snapshot{tx: tx}).VerifyProjection(t.Context(), "1.0.0", test.family)
 			require.ErrorIs(t, err, test.want)
 			tx.AssertExpectations(t)
@@ -174,6 +293,7 @@ func TestDirectProjectionRows(t *testing.T) {
 
 // TestDirectProjectionRejectsWriterFingerprint verifies producer metadata cannot authorize rows that disagree with the manifest.
 func TestDirectProjectionRejectsWriterFingerprint(t *testing.T) {
+	// Construct an unauthorized relationship and a producer-controlled fingerprint that claims to endorse it.
 	t.Parallel()
 	wrongRow := projectionRow("unexpected-schema", "unexpected-context")
 	fingerprint := sha256.Sum256([]byte(wrongRow))
@@ -185,10 +305,13 @@ func TestDirectProjectionRejectsWriterFingerprint(t *testing.T) {
 	document["extensions"] = map[string]any{"org.example.writer-fingerprint": hex.EncodeToString(fingerprint[:])}
 	raw, err = json.Marshal(document)
 	require.NoError(t, err)
+	// Keep the modified manifest canonical and valid so rejection specifically concerns unauthorized projected relationship rows.
 	raw, err = jcs.Transform(raw)
 	require.NoError(t, err)
 	_, err = manifest.Parse(raw)
 	require.NoError(t, err)
+
+	// Return the claimed relationship from storage while retaining authoritative manifest bindings that do not include it.
 	tx := new(queryTestTx)
 	tx.Test(t)
 	query, err := projectionQuery(model.ProjectionBinding)
@@ -196,6 +319,8 @@ func TestDirectProjectionRejectsWriterFingerprint(t *testing.T) {
 	tx.On("QueryRow", mock.Anything, sqlContains("SELECT EXISTS"), []any{"1.0.0"}).Return(valueRow(true)).Once()
 	tx.On("Query", mock.Anything, query, []any{"1.0.0"}).Return(&queryTestRows{values: [][]any{{wrongRow}}}, nil).Once()
 	tx.On("QueryRow", mock.Anything, sqlContains("SELECT manifest_bytes"), []any{"1.0.0"}).Return(valueRow(raw)).Once()
+
+	// Producer metadata cannot replace direct comparison against authoritative relationship content.
 	err = (&Snapshot{tx: tx}).VerifyProjection(t.Context(), "1.0.0", model.ProjectionBinding)
 	require.ErrorIs(t, err, ErrInconsistentState)
 	tx.AssertExpectations(t)
@@ -203,9 +328,11 @@ func TestDirectProjectionRejectsWriterFingerprint(t *testing.T) {
 
 // TestDirectProjectionReadFailures preserves deadline causes from both projection-row and authoritative-manifest reads.
 func TestDirectProjectionReadFailures(t *testing.T) {
+	// Fail indexed rows and authoritative manifest reads separately after successful activated visibility checks.
 	t.Parallel()
 	for _, stage := range []string{"projection rows", "manifest bytes"} {
 		t.Run(stage, func(t *testing.T) {
+			// Expect only reads reachable before the selected failure stage.
 			tx := new(queryTestTx)
 			tx.Test(t)
 			query, err := projectionQuery(model.ProjectionBinding)
@@ -217,6 +344,8 @@ func TestDirectProjectionReadFailures(t *testing.T) {
 				tx.On("Query", mock.Anything, query, []any{"1.0.0"}).Return(&queryTestRows{}, nil).Once()
 				tx.On("QueryRow", mock.Anything, sqlContains("SELECT manifest_bytes"), []any{"1.0.0"}).Return(failingRow(context.DeadlineExceeded)).Once()
 			}
+
+			// Preserve deadline causes instead of misclassifying unavailable evidence as corrupt projection content.
 			err = (&Snapshot{tx: tx}).VerifyProjection(t.Context(), "1.0.0", model.ProjectionBinding)
 			require.ErrorIs(t, err, context.DeadlineExceeded)
 			tx.AssertExpectations(t)
@@ -226,9 +355,11 @@ func TestDirectProjectionReadFailures(t *testing.T) {
 
 // TestMappingDescriptorByteIntegrity verifies digest and size mismatches fail before parsing or returning projection rows.
 func TestMappingDescriptorByteIntegrity(t *testing.T) {
+	// Compare a valid descriptor with isolated manifest-declared digest and size mismatches.
 	t.Parallel()
 	for _, mismatch := range []string{"none", "digest", "size"} {
 		t.Run(mismatch, func(t *testing.T) {
+			// Serialize a valid descriptor whose schema and program references match the selected manifest artifacts.
 			value, item, _ := projectionMappingFixture()
 			payload, err := json.Marshal(map[string]any{
 				"$schema": "https://example.test/source-mapping", "formatVersion": "0.1.0", "id": item.Type,
@@ -240,6 +371,8 @@ func TestMappingDescriptorByteIntegrity(t *testing.T) {
 				}}},
 			})
 			require.NoError(t, err)
+
+			// Bind the exact payload first, then corrupt only the declared coordinate selected by this case.
 			item.Payload.Digest = manifestDigest(payload)
 			item.Payload.Size = int64(len(payload))
 			switch mismatch {
@@ -252,6 +385,8 @@ func TestMappingDescriptorByteIntegrity(t *testing.T) {
 			tx := new(queryTestTx)
 			tx.Test(t)
 			tx.On("QueryRow", mock.Anything, sqlContains("SELECT payload_bytes"), []any{"mapping-r1"}).Return(valueRow(payload)).Once()
+
+			// Accept complete mapping and transformation rows only when exact stored bytes match the authoritative descriptor metadata.
 			rows, err := sourceMappingProjectionRows(t.Context(), tx, value)
 			if mismatch == "none" {
 				require.NoError(t, err)
@@ -267,6 +402,7 @@ func TestMappingDescriptorByteIntegrity(t *testing.T) {
 
 // TestMappingDescriptorReadFailures distinguishes missing required bytes from operational failures without returning partial rows.
 func TestMappingDescriptorReadFailures(t *testing.T) {
+	// Missing required descriptor content means corruption; cancellation and deadline failures retain their operational classifications.
 	t.Parallel()
 	for _, test := range []struct {
 		name  string
@@ -278,10 +414,13 @@ func TestMappingDescriptorReadFailures(t *testing.T) {
 		{name: "descriptor cancellation", cause: context.Canceled, want: context.Canceled},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// Inject a failure while fetching the selected mapping's required descriptor bytes.
 			value, _, _ := projectionMappingFixture()
 			tx := new(queryTestTx)
 			tx.Test(t)
 			tx.On("QueryRow", mock.Anything, sqlContains("SELECT payload_bytes"), []any{"mapping-r1"}).Return(failingRow(test.cause)).Once()
+
+			// Verify the expected cause and reject all projection rows when authoritative bytes cannot be loaded.
 			rows, err := sourceMappingProjectionRows(t.Context(), tx, value)
 			require.ErrorIs(t, err, test.want)
 			require.Nil(t, rows)
@@ -292,12 +431,14 @@ func TestMappingDescriptorReadFailures(t *testing.T) {
 
 // TestValidBytesEnforcesExactSizeDigestAndProfile verifies empty and exact-limit content pass, but size, digest, and over-limit content fail.
 func TestValidBytesEnforcesExactSizeDigestAndProfile(t *testing.T) {
+	// Accept matching ordinary and empty content, but reject size or digest disagreement independently.
 	value := []byte("x")
 	assert.True(t, validBytes(value, 1, manifestDigest(value)))
 	assert.True(t, validBytes(nil, 0, manifestDigest(nil)))
 	assert.False(t, validBytes(value, 2, manifestDigest(value)))
 	assert.False(t, validBytes(value, 1, manifestDigest([]byte("other"))))
 
+	// Exercise the inclusive artifact-size boundary and reject content one byte beyond the profile limit.
 	exact := make([]byte, 16*1024*1024)
 	assert.True(t, validBytes(exact, int64(len(exact)), manifestDigest(exact)))
 	over := make([]byte, len(exact)+1)
@@ -306,13 +447,17 @@ func TestValidBytesEnforcesExactSizeDigestAndProfile(t *testing.T) {
 
 // TestArtifactProjectionRejectsMalformedExtensionRows verifies invalid projection encoding or extension JSON returns no partial rows and closes the cursor.
 func TestArtifactProjectionRejectsMalformedExtensionRows(t *testing.T) {
+	// Cover missing encoded fields, invalid hexadecimal extension bytes, and valid hex containing incomplete JSON.
 	for _, value := range []string{"missing-fields", strings.Repeat(":", 10) + "zz", strings.Repeat(":", 10) + "7b"} {
+		// Return each malformed value through the real projection-row normalization path.
 		tx := new(queryTestTx)
 		tx.Test(t)
 		rows := &queryTestRows{values: [][]any{{value}}}
 		query, err := projectionQuery(model.ProjectionArtifact)
 		require.NoError(t, err)
 		tx.On("Query", mock.Anything, query, []any{"1.0.0"}).Return(rows, nil).Once()
+
+		// Verify corruption produces no partial rows and still closes the allocated cursor.
 		items, err := projectionRows(t.Context(), tx, "1.0.0", model.ProjectionArtifact)
 		require.ErrorIs(t, err, ErrInconsistentState)
 		assert.Nil(t, items)
@@ -323,9 +468,12 @@ func TestArtifactProjectionRejectsMalformedExtensionRows(t *testing.T) {
 
 // TestProjectionRowsRejectsUnknownFamilyBeforeQuery rejects unsupported projection families without executing database queries.
 func TestProjectionRowsRejectsUnknownFamilyBeforeQuery(t *testing.T) {
+	// Leave the transaction without expectations so any database access would fail immediately.
 	t.Parallel()
 	tx := new(queryTestTx)
 	tx.Test(t)
+
+	// Reject an unsupported family during static query selection, before executing any database operation.
 	rows, err := projectionRows(context.Background(), tx, "1.0.0", model.ProjectionFamily("unknown"))
 	require.ErrorContains(t, err, "unknown projection family")
 	require.Nil(t, rows)

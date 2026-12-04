@@ -16,6 +16,7 @@ import (
 
 // Artifact returns an activated-reachable immutable artifact revision.
 func (s *Snapshot) Artifact(ctx context.Context, revision string) (model.Artifact, error) {
+	// Restrict immutable lookup to revisions made visible by activated-release reachability evidence.
 	const query = `
 SELECT a.artifact_revision, a.kind, a.artifact_type, a.created_under_schema_version,
        a.schema_class, a.target_schema_version, a.canonical_uri, a.payload_media_type,
@@ -24,21 +25,26 @@ FROM schema_registry.artifacts AS a
 JOIN schema_registry.activated_revision_reachability AS r
   ON r.artifact_revision = a.artifact_revision
 WHERE a.artifact_revision = $1`
-	artifact, err := scanArtifact(s.tx.QueryRow(ctx, query, revision))
+	retrievedArtifact, err := scanArtifact(s.tx.QueryRow(ctx, query, revision))
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	if !validBytes(artifact.Payload.Bytes, artifact.Payload.Size, artifact.Payload.Digest) {
+
+	// Reject stored content whose exact bytes disagree with the declared size, digest, or artifact limit.
+	if !validBytes(retrievedArtifact.Payload.Bytes, retrievedArtifact.Payload.Size, retrievedArtifact.Payload.Digest) {
 		return model.Artifact{}, ErrInconsistentState
 	}
-	return artifact, nil
+	return retrievedArtifact, nil
 }
 
 // ReleaseArtifact returns the selected artifact and verifies it belongs to an activated release.
 func (s *Snapshot) ReleaseArtifact(ctx context.Context, schemaVersion, kind, artifactType string) (model.Artifact, error) {
+	// Validate the release's complete artifact selection before resolving one logical identity.
 	if err := s.VerifyProjection(ctx, schemaVersion, model.ProjectionArtifact); err != nil {
 		return model.Artifact{}, err
 	}
+
+	// Join the selected revision to an activated release rather than exposing staged artifact selections.
 	const query = `
 SELECT a.artifact_revision, a.kind, a.artifact_type, a.created_under_schema_version,
        a.schema_class, a.target_schema_version, a.canonical_uri, a.payload_media_type,
@@ -48,18 +54,26 @@ JOIN schema_registry.releases AS rel ON rel.schema_version = ra.schema_version
 JOIN schema_registry.artifacts AS a ON a.artifact_revision = ra.artifact_revision
 WHERE ra.schema_version = $1 AND ra.kind = $2 AND ra.artifact_type = $3
   AND rel.activated_sequence IS NOT NULL`
-	artifact, err := scanArtifact(s.tx.QueryRow(ctx, query, schemaVersion, kind, artifactType))
+	retrievedArtifact, err := scanArtifact(s.tx.QueryRow(ctx, query, schemaVersion, kind, artifactType))
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	if !validBytes(artifact.Payload.Bytes, artifact.Payload.Size, artifact.Payload.Digest) {
+	// Validate content after selection succeeds so absent rows retain their not-found classification.
+	if !validBytes(retrievedArtifact.Payload.Bytes, retrievedArtifact.Payload.Size, retrievedArtifact.Payload.Digest) {
 		return model.Artifact{}, ErrInconsistentState
 	}
-	return artifact, nil
+	return retrievedArtifact, nil
 }
 
 // ReleaseArtifacts returns selected artifacts in the contract's canonical order.
-func (s *Snapshot) ReleaseArtifacts(ctx context.Context, schemaVersion string, filter model.ArtifactFilter, afterKind, afterType *string, limit int) ([]model.Artifact, error) {
+func (s *Snapshot) ReleaseArtifacts(
+	ctx context.Context,
+	schemaVersion string,
+	filter model.ArtifactFilter,
+	afterKind, afterType *string,
+	limit int,
+) ([]model.Artifact, error) {
+	// Verify selection metadata and, for mapping-only queries, the mapping projection used by specialized predicates.
 	if err := s.VerifyProjection(ctx, schemaVersion, model.ProjectionArtifact); err != nil {
 		return nil, err
 	}
@@ -68,6 +82,8 @@ func (s *Snapshot) ReleaseArtifacts(ctx context.Context, schemaVersion string, f
 			return nil, err
 		}
 	}
+
+	// Select metadata without payload bytes; bind filters, keyset coordinates, and the limit as query parameters.
 	const query = `
 SELECT a.artifact_revision, a.kind, a.artifact_type, a.created_under_schema_version,
        a.schema_class, a.target_schema_version, a.canonical_uri, a.payload_media_type,
@@ -95,7 +111,14 @@ LIMIT $12`
 }
 
 // ArtifactHistory returns every activated selection for a logical identity.
-func (s *Snapshot) ArtifactHistory(ctx context.Context, kind, artifactType string, beforeSequence *int64, maxSequence int64, limit int) ([]model.ReleaseArtifact, error) {
+func (s *Snapshot) ArtifactHistory(
+	ctx context.Context,
+	kind, artifactType string,
+	beforeSequence *int64,
+	maxSequence int64,
+	limit int,
+) ([]model.ReleaseArtifact, error) {
+	// Bound activated selections by an exclusive continuation position and inclusive immutable activation ceiling.
 	const query = `
 SELECT ra.schema_version, ra.kind, ra.artifact_type, ra.artifact_revision, rel.activated_sequence
 FROM schema_registry.release_artifacts AS ra
@@ -110,6 +133,8 @@ LIMIT $5`
 		return nil, fmt.Errorf("list artifact history: %w", err)
 	}
 	defer rows.Close()
+
+	// Collect the page before running projection queries; discard all selections on scan or terminal iteration failure.
 	history := make([]model.ReleaseArtifact, 0)
 	for rows.Next() {
 		var selection model.ReleaseArtifact
@@ -121,6 +146,8 @@ LIMIT $5`
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate artifact history: %w", err)
 	}
+
+	// Verify each represented release once so missing, extra, or altered selection evidence invalidates the response.
 	verified := make(map[string]struct{}, len(history))
 	for _, selection := range history {
 		if _, ok := verified[selection.SchemaVersion]; ok {
@@ -136,23 +163,41 @@ LIMIT $5`
 
 // ReleaseArtifactMetadata reads a selected descriptor without loading its payload bytes.
 func (s *Snapshot) ReleaseArtifactMetadata(ctx context.Context, version, kind, artifactType string) (model.Artifact, error) {
+	// Establish activated visibility and authoritative selection integrity before reading the requested descriptor.
 	if err := s.VerifyProjection(ctx, version, model.ProjectionArtifact); err != nil {
 		return model.Artifact{}, err
 	}
-	const query = `SELECT a.artifact_revision,a.kind,a.artifact_type,a.created_under_schema_version,a.schema_class,a.target_schema_version,a.canonical_uri,a.payload_media_type,a.payload_digest,a.payload_size,NULL::bytea,a.extensions
-FROM schema_registry.release_artifacts AS selection JOIN schema_registry.artifacts AS a ON a.artifact_revision = selection.artifact_revision
+
+	// Preserve the artifact scanner's column shape while deliberately omitting potentially large payload bytes.
+	const query = `
+SELECT a.artifact_revision,
+       a.kind,a.artifact_type,
+       a.created_under_schema_version,
+       a.schema_class,
+       a.target_schema_version,
+       a.canonical_uri,
+       a.payload_media_type,
+       a.payload_digest,
+       a.payload_size,
+       NULL::bytea,a.extensions
+FROM schema_registry.release_artifacts AS selection
+	JOIN schema_registry.artifacts AS a ON a.artifact_revision = selection.artifact_revision
 WHERE selection.schema_version = $1 AND selection.kind = $2 AND selection.artifact_type = $3`
+
 	return scanArtifact(s.tx.QueryRow(ctx, query, version, kind, artifactType))
 }
 
 // Resources returns ordered named resources for an immutable artifact revision.
 func (s *Snapshot) Resources(ctx context.Context, revision string) ([]model.Resource, error) {
+	// Distinguish an invisible artifact from a visible artifact with no resources, then verify resource projection integrity.
 	if err := requireReachableArtifact(ctx, s.tx, revision); err != nil {
 		return nil, err
 	}
 	if err := s.verifyRevisionProjection(ctx, revision, model.ProjectionResource); err != nil {
 		return nil, err
 	}
+
+	// Read ordered resource descriptors without loading their opaque content bytes.
 	const query = `
 SELECT resource.artifact_revision, resource.name, resource.role, resource.media_type,
        resource.digest, resource.size
@@ -166,10 +211,19 @@ ORDER BY resource.role COLLATE "C", resource.name COLLATE "C"`
 		return nil, fmt.Errorf("list artifact resources: %w", err)
 	}
 	defer rows.Close()
+
+	// Accumulate only descriptors with bounded sizes and correctly shaped digests; failures return no partial list.
 	resources := make([]model.Resource, 0)
 	for rows.Next() {
 		var resource model.Resource
-		if err := rows.Scan(&resource.ArtifactRevision, &resource.Name, &resource.Role, &resource.MediaType, &resource.Digest, &resource.Size); err != nil {
+		if err := rows.Scan(
+			&resource.ArtifactRevision,
+			&resource.Name,
+			&resource.Role,
+			&resource.MediaType,
+			&resource.Digest,
+			&resource.Size,
+		); err != nil {
 			return nil, fmt.Errorf("scan artifact resource: %w", err)
 		}
 		resources = append(resources, resource)
@@ -177,6 +231,7 @@ ORDER BY resource.role COLLATE "C", resource.name COLLATE "C"`
 			return nil, ErrInconsistentState
 		}
 	}
+	// Check terminal driver errors even when every delivered resource row scanned successfully.
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate artifact resources: %w", err)
 	}
@@ -185,9 +240,12 @@ ORDER BY resource.role COLLATE "C", resource.name COLLATE "C"`
 
 // Resource returns one exact named resource for an activated-reachable revision.
 func (s *Snapshot) Resource(ctx context.Context, revision, name string) (model.Resource, error) {
+	// Verify resource evidence in every activated release selecting this revision before loading named content.
 	if err := s.verifyRevisionProjection(ctx, revision, model.ProjectionResource); err != nil {
 		return model.Resource{}, err
 	}
+
+	// Retrieve one exact resource name through activated reachability, including its declared metadata and content bytes.
 	const query = `
 SELECT resource.artifact_revision, resource.name, resource.role, resource.media_type,
        resource.digest, resource.size, resource.bytes
@@ -200,12 +258,15 @@ WHERE resource.artifact_revision = $1 AND resource.name = $2`
 		&resource.ArtifactRevision, &resource.Name, &resource.Role, &resource.MediaType,
 		&resource.Digest, &resource.Size, &resource.Bytes,
 	)
+	// Preserve absence as not found and retain operational causes before evaluating content integrity.
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Resource{}, ErrNotFound
 	}
 	if err != nil {
 		return model.Resource{}, fmt.Errorf("read artifact resource: %w", err)
 	}
+
+	// Resource bytes remain opaque; size and digest checks validate storage integrity without interpreting program content.
 	if !validBytes(resource.Bytes, resource.Size, resource.Digest) {
 		return model.Resource{}, ErrInconsistentState
 	}
@@ -214,12 +275,15 @@ WHERE resource.artifact_revision = $1 AND resource.name = $2`
 
 // Dependencies returns the exact immutable dependencies for one revision.
 func (s *Snapshot) Dependencies(ctx context.Context, revision string) ([]model.Dependency, error) {
+	// Require visible ownership and verify complete dependency evidence before returning exact revision references.
 	if err := requireReachableArtifact(ctx, s.tx, revision); err != nil {
 		return nil, err
 	}
 	if err := s.verifyRevisionProjection(ctx, revision, model.ProjectionDependency); err != nil {
 		return nil, err
 	}
+
+	// Order dependency coordinates deterministically without resolving or replacing their immutable target revisions.
 	const query = `
 SELECT dependency.artifact_revision, dependency.dependency_kind,
        dependency.dependency_artifact_type, dependency.dependency_revision
@@ -233,6 +297,8 @@ ORDER BY dependency.dependency_kind COLLATE "C", dependency.dependency_artifact_
 		return nil, fmt.Errorf("list artifact dependencies: %w", err)
 	}
 	defer rows.Close()
+
+	// Collect complete dependency rows and reject scan or terminal iteration failures without publishing partial evidence.
 	dependencies := make([]model.Dependency, 0)
 	for rows.Next() {
 		var dependency model.Dependency
@@ -249,9 +315,12 @@ ORDER BY dependency.dependency_kind COLLATE "C", dependency.dependency_artifact_
 
 // ContextBindings returns deterministic selected bindings for a schema revision.
 func (s *Snapshot) ContextBindings(ctx context.Context, schemaVersion, schemaRevision string) ([]model.SchemaContextBinding, error) {
+	// Verify the release-wide binding set before selecting relationships for one schema revision.
 	if err := s.VerifyProjection(ctx, schemaVersion, model.ProjectionBinding); err != nil {
 		return nil, err
 	}
+
+	// Keep relationships release-scoped and return context revisions in deterministic bytewise order.
 	const query = `
 SELECT binding.schema_version, binding.schema_revision, binding.context_revision
 FROM schema_registry.schema_context_bindings AS binding
@@ -263,6 +332,8 @@ ORDER BY context_revision COLLATE "C"`
 		return nil, fmt.Errorf("list context bindings: %w", err)
 	}
 	defer rows.Close()
+
+	// Return an empty owned slice for no bindings, but no partial slice when scanning or iteration fails.
 	bindings := make([]model.SchemaContextBinding, 0)
 	for rows.Next() {
 		var binding model.SchemaContextBinding
@@ -279,9 +350,12 @@ ORDER BY context_revision COLLATE "C"`
 
 // URIEntry returns one exact release-scoped URI catalog mapping.
 func (s *Snapshot) URIEntry(ctx context.Context, schemaVersion, uri string) (model.URIEntry, error) {
+	// Verify authoritative catalog membership before resolving a release-scoped exact URI.
 	if err := s.VerifyProjection(ctx, schemaVersion, model.ProjectionURI); err != nil {
 		return model.URIEntry{}, err
 	}
+
+	// Bind the URI as data and require activated release visibility, including optional resource ownership coordinates.
 	const query = `
 SELECT entry.schema_version, entry.uri, entry.artifact_revision, entry.resource_name
 FROM schema_registry.uri_catalog_entries AS entry
@@ -291,6 +365,7 @@ WHERE entry.schema_version = $1 AND entry.uri = $2 AND rel.activated_sequence IS
 	err := s.tx.QueryRow(ctx, query, schemaVersion, uri).Scan(
 		&entry.SchemaVersion, &entry.URI, &entry.ArtifactRevision, &entry.ResourceName,
 	)
+	// Normalize absent catalog entries without reclassifying operational scan failures.
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.URIEntry{}, ErrNotFound
 	}
@@ -302,9 +377,12 @@ WHERE entry.schema_version = $1 AND entry.uri = $2 AND rel.activated_sequence IS
 
 // StorageEntries returns sorted logical stores selected for one schema type.
 func (s *Snapshot) StorageEntries(ctx context.Context, schemaVersion, artifactType string) ([]model.StorageEntry, error) {
+	// Check complete storage projection integrity before exposing placements for one logical schema type.
 	if err := s.VerifyProjection(ctx, schemaVersion, model.ProjectionStorage); err != nil {
 		return nil, err
 	}
+
+	// Select activated-release placements in deterministic store order, without translating logical stores into physical locations.
 	const query = `
 SELECT entry.schema_version, entry.artifact_type, entry.store
 FROM schema_registry.storage_catalog_entries AS entry
@@ -316,6 +394,8 @@ ORDER BY store COLLATE "C"`
 		return nil, fmt.Errorf("list storage entries: %w", err)
 	}
 	defer rows.Close()
+
+	// Consume every row and terminal error before returning placements; failed reads never expose partial assignments.
 	entries := make([]model.StorageEntry, 0)
 	for rows.Next() {
 		var entry model.StorageEntry
@@ -332,18 +412,24 @@ ORDER BY store COLLATE "C"`
 
 // SourceMapping resolves a mapping by its own logical artifact type.
 func (s *Snapshot) SourceMapping(ctx context.Context, schemaVersion, mappingType string) (model.SourceMappingDetail, error) {
+	// Resolve the mapping's own logical identity and verify its selected artifact content first.
 	item, err := s.ReleaseArtifact(ctx, schemaVersion, "source-mapping", mappingType)
 	if err != nil {
 		return model.SourceMappingDetail{}, err
 	}
+
+	// Use the exact selected revision when loading release-dependent schema and program relationships.
 	return s.SourceMappingByRevision(ctx, schemaVersion, item.Revision)
 }
 
 // SourceMappingByRevision returns resolved details for one selected mapping revision.
 func (s *Snapshot) SourceMappingByRevision(ctx context.Context, schemaVersion, revision string) (model.SourceMappingDetail, error) {
+	// Derive and compare authoritative descriptor evidence before reading projected mapping details.
 	if err := s.VerifyProjection(ctx, schemaVersion, model.ProjectionSourceMapping); err != nil {
 		return model.SourceMappingDetail{}, err
 	}
+
+	// Read activated mapping metadata, normalizing an absent optional condition into empty binding fields.
 	const query = `
 	SELECT detail.schema_version, detail.mapping_revision, detail.source_artifact_type, detail.source_revision,
 	       detail.target_schema_version, detail.engine_language, detail.engine_language_version, detail.execution_profile,
@@ -364,19 +450,35 @@ WHERE detail.schema_version = $1 AND detail.mapping_revision = $2 AND release.ac
 	if err != nil {
 		return model.SourceMappingDetail{}, fmt.Errorf("read source mapping revision: %w", err)
 	}
+
+	// Expose a condition only when its projected program name exists, then load transformations in semantic ordinal order.
 	if condition.ProgramName != "" {
 		detail.Condition = &condition
 	}
-	rows, err := s.tx.Query(ctx, `SELECT ordinal, target_artifact_type, target_revision, cardinality, program_name, program_digest FROM schema_registry.source_mapping_transformations WHERE schema_version = $1 AND mapping_revision = $2 ORDER BY ordinal`, schemaVersion, revision)
+	transformationsQuery := `
+SELECT ordinal, target_artifact_type, target_revision, cardinality, program_name, program_digest
+FROM schema_registry.source_mapping_transformations
+WHERE schema_version = $1 AND mapping_revision = $2 ORDER BY ordinal
+`
+	rows, err := s.tx.Query(ctx, transformationsQuery, schemaVersion, revision)
 	if err != nil {
 		return model.SourceMappingDetail{}, fmt.Errorf("read mapping transformations: %w", err)
 	}
 	defer rows.Close()
+
+	// Require zero-based contiguous ordinals so storage gaps or duplicates cannot silently change execution order.
 	detail.Transformations = make([]model.SourceMappingTransformation, 0)
 	for rows.Next() {
 		var ordinal int
 		var transformation model.SourceMappingTransformation
-		if err := rows.Scan(&ordinal, &transformation.TargetArtifactType, &transformation.TargetRevision, &transformation.Cardinality, &transformation.ProgramName, &transformation.ProgramDigest); err != nil {
+		if err := rows.Scan(
+			&ordinal,
+			&transformation.TargetArtifactType,
+			&transformation.TargetRevision,
+			&transformation.Cardinality,
+			&transformation.ProgramName,
+			&transformation.ProgramDigest,
+		); err != nil {
 			return model.SourceMappingDetail{}, fmt.Errorf("scan mapping transformation: %w", err)
 		}
 		if ordinal != len(detail.Transformations) {
@@ -388,6 +490,7 @@ WHERE detail.schema_version = $1 AND detail.mapping_revision = $2 AND release.ac
 	if err := rows.Err(); err != nil {
 		return model.SourceMappingDetail{}, fmt.Errorf("iterate mapping transformations: %w", err)
 	}
+	// A mapping without transformations is invalid even when query execution and iteration both succeed.
 	if len(detail.Transformations) == 0 {
 		return model.SourceMappingDetail{}, ErrInconsistentState
 	}
@@ -396,11 +499,14 @@ WHERE detail.schema_version = $1 AND detail.mapping_revision = $2 AND release.ac
 
 // requireReachableArtifact returns ErrNotFound unless an activated release makes the revision visible.
 func requireReachableArtifact(ctx context.Context, tx pgx.Tx, revision string) error {
+	// Ask visibility evidence directly so an empty child collection does not conceal an inaccessible owning artifact.
 	var reachable bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_registry.activated_revision_reachability WHERE artifact_revision = $1)`, revision).Scan(&reachable)
+	query := `SELECT EXISTS (SELECT 1 FROM schema_registry.activated_revision_reachability WHERE artifact_revision = $1)`
+	err := tx.QueryRow(ctx, query, revision).Scan(&reachable)
 	if err != nil {
 		return fmt.Errorf("check artifact reachability: %w", err)
 	}
+	// Treat staged or unknown revisions as absent rather than exposing their existence to readers.
 	if !reachable {
 		return ErrNotFound
 	}
@@ -409,28 +515,42 @@ func requireReachableArtifact(ctx context.Context, tx pgx.Tx, revision string) e
 
 // scanArtifact decodes artifact metadata and optional content, mapping absent rows to ErrNotFound.
 func scanArtifact(row pgx.Row) (model.Artifact, error) {
-	var artifact model.Artifact
+	// Decode the shared column shape for full-content reads and metadata queries with deliberately omitted bytes.
+	var retrievedArtifact model.Artifact
 	err := row.Scan(
-		&artifact.Revision, &artifact.Kind, &artifact.Type, &artifact.CreatedUnderSchemaVersion,
-		&artifact.SchemaClass, &artifact.TargetSchemaVersion, &artifact.CanonicalURI, &artifact.Payload.MediaType,
-		&artifact.Payload.Digest, &artifact.Payload.Size, &artifact.Payload.Bytes, &artifact.Extensions,
+		&retrievedArtifact.Revision,
+		&retrievedArtifact.Kind,
+		&retrievedArtifact.Type,
+		&retrievedArtifact.CreatedUnderSchemaVersion,
+		&retrievedArtifact.SchemaClass,
+		&retrievedArtifact.TargetSchemaVersion,
+		&retrievedArtifact.CanonicalURI,
+		&retrievedArtifact.Payload.MediaType,
+		&retrievedArtifact.Payload.Digest,
+		&retrievedArtifact.Payload.Size,
+		&retrievedArtifact.Payload.Bytes,
+		&retrievedArtifact.Extensions,
 	)
+	// Normalize missing rows and preserve other scan causes; content validation belongs to the calling read path.
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, ErrNotFound
 	}
 	if err != nil {
 		return model.Artifact{}, fmt.Errorf("scan artifact: %w", err)
 	}
-	return artifact, nil
+	return retrievedArtifact, nil
 }
 
 // scanArtifacts collects artifact rows and propagates query, scan, and iteration failures without returning a partial list.
 func scanArtifacts(ctx context.Context, tx pgx.Tx, query string, arguments ...any) ([]model.Artifact, error) {
+	// Execute the caller's code-owned query and ensure its row cursor closes on success or any later failure.
 	rows, err := tx.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("list artifacts: %w", err)
 	}
 	defer rows.Close()
+
+	// Validate bytes only when present; metadata-only queries intentionally return nil content with populated descriptors.
 	artifacts := make([]model.Artifact, 0)
 	for rows.Next() {
 		artifact, err := scanArtifact(rows)
@@ -442,6 +562,7 @@ func scanArtifacts(ctx context.Context, tx pgx.Tx, query string, arguments ...an
 		}
 		artifacts = append(artifacts, artifact)
 	}
+	// Discard accumulated artifacts when the driver reports an error after its final delivered row.
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate artifacts: %w", err)
 	}

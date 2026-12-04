@@ -44,6 +44,7 @@ type Store struct {
 
 // NewStore creates the read-only storage boundary for a configured pool.
 func NewStore(pool *pgxpool.Pool, timeouts Timeouts) (*Store, error) {
+	// Reject missing dependencies and disabled budgets before constructing the read-only request boundary.
 	if pool == nil {
 		return nil, errors.New("postgres pool is required")
 	}
@@ -55,6 +56,7 @@ func NewStore(pool *pgxpool.Pool, timeouts Timeouts) (*Store, error) {
 
 // validate rejects disabled or negative timeouts at the storage boundary.
 func (t Timeouts) validate() error {
+	// Every budget must remain enabled; zero or negative values would remove the intended operation bounds.
 	if t.Acquire <= 0 || t.Query <= 0 || t.Statement <= 0 || t.Lock <= 0 || t.IdleInTransaction <= 0 {
 		return errors.New("all database timeouts must be positive")
 	}
@@ -66,6 +68,7 @@ func (t Timeouts) validate() error {
 // fn MUST NOT retain the snapshot beyond the callback.
 // The acquisition deadline also bounds the transaction; query time does not restart that budget.
 func (s *Store) Read(ctx context.Context, fn func(context.Context, *Snapshot) error) error {
+	// Start the acquisition budget before waiting for a connection and retain it as the transaction's parent deadline.
 	acquireCtx, cancelAcquire := context.WithTimeout(ctx, s.timeouts.Acquire)
 	defer cancelAcquire()
 	conn, err := s.pool.Acquire(acquireCtx)
@@ -74,12 +77,15 @@ func (s *Store) Read(ctx context.Context, fn func(context.Context, *Snapshot) er
 	}
 	defer conn.Release()
 
+	// Add the query budget without extending acquisition or request deadlines, then establish one stable read-only view.
 	operationCtx, cancelOperation := context.WithTimeout(acquireCtx, s.timeouts.Query)
 	defer cancelOperation()
 	tx, err := conn.BeginTx(operationCtx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("begin read transaction: %w", err)
 	}
+
+	// Roll back every unfinished transaction, including callback failures and panics, before releasing the pooled connection.
 	completed := false
 	defer func() {
 		if !completed {
@@ -90,6 +96,7 @@ func (s *Store) Read(ctx context.Context, fn func(context.Context, *Snapshot) er
 		}
 	}()
 
+	// Cap server-side limits to the remaining request budget while context deadlines enforce the narrower operation budget.
 	queryTimeout := s.timeouts.Query
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
@@ -102,6 +109,8 @@ func (s *Store) Read(ctx context.Context, fn func(context.Context, *Snapshot) er
 	if timeoutErr := setLocalTimeouts(queryCtx, tx, s.timeouts.capped(queryTimeout)); timeoutErr != nil {
 		return timeoutErr
 	}
+
+	// Resolve pointer metadata inside the same transaction used by every callback query.
 	current, err := readCurrentState(queryCtx, tx)
 	if err != nil {
 		return err
@@ -110,6 +119,8 @@ func (s *Store) Read(ctx context.Context, fn func(context.Context, *Snapshot) er
 	if err := fn(queryCtx, snapshot); err != nil {
 		return err
 	}
+
+	// Complete the transaction only after callback success; commit failures still trigger deferred rollback cleanup.
 	if err := tx.Commit(queryCtx); err != nil {
 		return fmt.Errorf("commit read transaction: %w", err)
 	}
@@ -119,6 +130,7 @@ func (s *Store) Read(ctx context.Context, fn func(context.Context, *Snapshot) er
 
 // capped limits server-side transaction timeouts without changing acquisition or query budgets.
 func (t Timeouts) capped(limit time.Duration) Timeouts {
+	// Modify a value copy so request-specific server limits never alter the store's configured budgets.
 	t.Statement = min(t.Statement, limit)
 	t.Lock = min(t.Lock, limit)
 	t.IdleInTransaction = min(t.IdleInTransaction, limit)
@@ -127,6 +139,7 @@ func (t Timeouts) capped(limit time.Duration) Timeouts {
 
 // setLocalTimeouts applies transaction-local PostgreSQL timeouts so pooled sessions retain no request-specific settings.
 func setLocalTimeouts(ctx context.Context, tx pgx.Tx, timeouts Timeouts) error {
+	// Enumerate only code-owned settings; durations become parameter values rather than SQL syntax.
 	values := []struct {
 		name  string
 		value time.Duration
@@ -135,8 +148,14 @@ func setLocalTimeouts(ctx context.Context, tx pgx.Tx, timeouts Timeouts) error {
 		{"lock_timeout", timeouts.Lock},
 		{"idle_in_transaction_session_timeout", timeouts.IdleInTransaction},
 	}
+	// Express durations in milliseconds and scope each setting to this transaction with set_config's local flag.
 	for _, setting := range values {
-		if _, err := tx.Exec(ctx, "SELECT pg_catalog.set_config($1, $2, true)", setting.name, strconv.FormatInt(setting.value.Milliseconds(), 10)); err != nil {
+		if _, err := tx.Exec(
+			ctx,
+			"SELECT pg_catalog.set_config($1, $2, true)",
+			setting.name,
+			strconv.FormatInt(setting.value.Milliseconds(), 10),
+		); err != nil {
 			return fmt.Errorf("set local %s: %w", setting.name, err)
 		}
 	}
@@ -146,6 +165,7 @@ func setLocalTimeouts(ctx context.Context, tx pgx.Tx, timeouts Timeouts) error {
 // readCurrentState resolves the singleton current pointer and maximum activation sequence within one transaction.
 // It distinguishes no active release from missing or invalid pointer evidence.
 func readCurrentState(ctx context.Context, tx pgx.Tx) (model.CurrentState, error) {
+	// Read nullable pointer evidence and the independent history ceiling together within the transaction's stable view.
 	var schemaVersion *string
 	var activationSequence *int64
 	var snapshotSequence int64
@@ -156,19 +176,26 @@ FROM schema_registry.registry_state AS state
 LEFT JOIN schema_registry.releases AS release
   ON release.schema_version = state.current_schema_version
 WHERE state.singleton = true`).Scan(&schemaVersion, &activationSequence, &snapshotSequence)
+	// A missing singleton is corruption, while ordinary database failures retain their original cause.
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return model.CurrentState{}, ErrInconsistentState
 		}
 		return model.CurrentState{}, fmt.Errorf("read current registry state: %w", err)
 	}
+
+	// An unset pointer means no active release; a set pointer requires a positive activation sequence.
 	if schemaVersion == nil {
 		return model.CurrentState{}, ErrNoActiveRelease
 	}
 	if activationSequence == nil || *activationSequence <= 0 {
 		return model.CurrentState{}, ErrInconsistentState
 	}
-	return model.CurrentState{SchemaVersion: *schemaVersion, ActivationSequence: *activationSequence, SnapshotSequence: snapshotSequence}, nil
+	return model.CurrentState{
+		SchemaVersion:      *schemaVersion,
+		ActivationSequence: *activationSequence,
+		SnapshotSequence:   snapshotSequence,
+	}, nil
 }
 
 // Snapshot exposes repository queries confined to one transaction.
@@ -179,18 +206,25 @@ type Snapshot struct {
 }
 
 // CurrentState returns the pointer and immutable paging ceiling for this read snapshot.
-func (s *Snapshot) CurrentState() model.CurrentState { return s.Current }
+func (s *Snapshot) CurrentState() model.CurrentState {
+	// Return metadata already resolved at transaction entry without opening another query.
+	return s.Current
+}
 
 // CurrentRelease returns the release named by this snapshot's current pointer.
 func (s *Snapshot) CurrentRelease(ctx context.Context) (model.Release, error) {
+	// Use the snapshot's resolved pointer rather than rereading mutable registry state.
 	return s.Release(ctx, s.Current.SchemaVersion)
 }
 
 // Release returns one activated release only.
 func (s *Snapshot) Release(ctx context.Context, schemaVersion string) (model.Release, error) {
+	// Verify indexed release metadata against its authoritative manifest before returning the selected row.
 	if err := s.VerifyProjection(ctx, schemaVersion, model.ProjectionRelease); err != nil {
 		return model.Release{}, err
 	}
+
+	// Load complete release evidence only when an activation sequence establishes visibility.
 	const query = `
 SELECT schema_version, manifest_digest, manifest_bytes, previous_schema_version,
 	     previous_manifest_digest, source_repository, source_commit, changes,
@@ -201,6 +235,8 @@ WHERE schema_version = $1 AND activated_sequence IS NOT NULL`
 	if err != nil {
 		return model.Release{}, err
 	}
+
+	// Check exact manifest bytes before replacing projected changes with their authoritative stored representation.
 	if manifestDigest(release.ManifestBytes) != release.ManifestDigest {
 		return model.Release{}, ErrInconsistentState
 	}
@@ -214,14 +250,18 @@ WHERE schema_version = $1 AND activated_sequence IS NOT NULL`
 
 // Releases returns activated releases in immutable activation order.
 func (s *Snapshot) Releases(ctx context.Context, beforeSequence *int64, limit int) ([]model.Release, error) {
+	// Default initial history reads to the immutable activation ceiling captured when this snapshot opened.
 	return s.ReleasesAt(ctx, beforeSequence, s.Current.SnapshotSequence, limit)
 }
 
 // ReleasesAt returns activated releases within a cursor-bound read snapshot.
 func (s *Snapshot) ReleasesAt(ctx context.Context, beforeSequence *int64, maxSequence int64, limit int) ([]model.Release, error) {
+	// Validate the full bounded chain before selecting a page, including predecessors outside the returned page.
 	if err := s.validateReleaseChain(ctx, maxSequence); err != nil {
 		return nil, err
 	}
+
+	// Apply an exclusive continuation position and inclusive snapshot ceiling in descending activation order.
 	const query = `
 SELECT schema_version, manifest_digest, manifest_bytes, previous_schema_version,
        previous_manifest_digest, source_repository, source_commit, changes,
@@ -237,6 +277,8 @@ LIMIT $3`
 		return nil, fmt.Errorf("list activated releases: %w", err)
 	}
 	defer rows.Close()
+
+	// Materialize and digest-check page rows before issuing further queries on the transaction's single connection.
 	var releaseRows []releaseRow
 	for rows.Next() {
 		release, err := scanReleaseRow(rows)
@@ -257,6 +299,7 @@ LIMIT $3`
 		if err := s.VerifyProjection(ctx, release.release.SchemaVersion, model.ProjectionRelease); err != nil {
 			return nil, err
 		}
+		// Derive change summaries only after this release's indexed metadata passes authoritative verification.
 		changes, err := manifestChanges(release.release.ManifestBytes)
 		if err != nil {
 			return nil, err
@@ -271,6 +314,7 @@ LIMIT $3`
 // lineage evidence. The importer owns the evidence and the API never changes
 // it or walks the intervening predecessor history.
 func (s *Snapshot) IsAncestor(ctx context.Context, ancestorVersion, descendantVersion string) (bool, error) {
+	// Compare indexed endpoint positions and validate each endpoint's immediate predecessor evidence without walking the chain.
 	const query = `
 WITH endpoints AS (
   SELECT
@@ -335,6 +379,8 @@ WITH endpoints AS (
 )
 
 SELECT valid, is_ancestor FROM validated`
+
+	// Keep missing or invalid lineage evidence distinct from a valid negative ancestry result.
 	var valid bool
 	var isAncestor bool
 	if err := s.tx.QueryRow(ctx, query, ancestorVersion, descendantVersion).Scan(&valid, &isAncestor); err != nil {
@@ -353,6 +399,7 @@ SELECT valid, is_ancestor FROM validated`
 // snapshot ceiling. It validates sequence continuity and predecessor identity
 // without materializing the complete history in the API process.
 func (s *Snapshot) validateReleaseChain(ctx context.Context, maxSequence int64) error {
+	// Let PostgreSQL compare adjacent activations and predecessor identities through the inclusive snapshot ceiling.
 	const query = `
 WITH ordered AS (
   SELECT activated_sequence, schema_version, manifest_digest,
@@ -375,6 +422,8 @@ SELECT COUNT(*), COALESCE(BOOL_OR(
   ))
 ), false)
 FROM ordered`
+
+	// Reject both an empty visible chain and any aggregate continuity or identity violation.
 	var count int64
 	var invalid bool
 	if err := s.tx.QueryRow(ctx, query, maxSequence).Scan(&count, &invalid); err != nil {
@@ -388,12 +437,14 @@ FROM ordered`
 
 // scanRelease decodes a single-release query and maps an absent row to ErrNotFound.
 func scanRelease(row pgx.Row) (model.Release, error) {
+	// Decode the fixed release column order, including nullable predecessor coordinates and projected change bytes.
 	var release model.Release
 	err := row.Scan(
 		&release.SchemaVersion, &release.ManifestDigest, &release.ManifestBytes, &release.PreviousSchemaVersion,
 		&release.PreviousManifestDigest, &release.SourceRepository, &release.SourceCommit, &release.Changes,
 		&release.ActivationSequence,
 	)
+	// Normalize absence without hiding conversion failures; callers separately verify manifest integrity.
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Release{}, ErrNotFound
 	}
@@ -411,6 +462,7 @@ type releaseRow struct {
 
 // scanReleaseRow decodes the collection query's release and activation sequence columns.
 func scanReleaseRow(row pgx.Row) (releaseRow, error) {
+	// Retain the activation sequence beside the listed release while scanning the collection's fixed column order.
 	var result releaseRow
 	err := row.Scan(
 		&result.release.SchemaVersion, &result.release.ManifestDigest, &result.release.ManifestBytes,
@@ -424,12 +476,15 @@ func scanReleaseRow(row pgx.Row) (releaseRow, error) {
 	if err != nil {
 		return releaseRow{}, fmt.Errorf("scan release row: %w", err)
 	}
+
+	// Populate the public release coordinate only after the entire row scans successfully.
 	result.release.ActivationSequence = result.sequence
 	return result, nil
 }
 
 // validateReleaseChain checks adjacent descending activations and matching predecessor identities in materialized release rows.
 func validateReleaseChain(releases []releaseRow) error {
+	// Check positive sequence numbers even for the final row, whose predecessor may lie outside this materialized slice.
 	for index, release := range releases {
 		if release.sequence <= 0 {
 			return ErrInconsistentState
@@ -437,6 +492,8 @@ func validateReleaseChain(releases []releaseRow) error {
 		if index == len(releases)-1 {
 			continue
 		}
+
+		// Every adjacent descending pair must differ by one activation and match both predecessor version and digest.
 		predecessor := releases[index+1]
 		if predecessor.sequence != release.sequence-1 ||
 			release.release.PreviousSchemaVersion == nil || release.release.PreviousManifestDigest == nil ||
@@ -450,12 +507,15 @@ func validateReleaseChain(releases []releaseRow) error {
 // manifestChanges returns the authoritative stored manifest change summary.
 // Callers invoke it only after manifest validation succeeds.
 func manifestChanges(bytes []byte) ([]byte, error) {
+	// Extract raw change JSON without interpreting its contents or trusting the separately projected changes column.
 	var document struct {
 		Changes json.RawMessage `json:"changes"`
 	}
 	if err := json.Unmarshal(bytes, &document); err != nil {
 		return nil, fmt.Errorf("read manifest changes: %w", ErrInconsistentState)
 	}
+
+	// Preserve absent changes as nil and return an owned copy when the authoritative field exists.
 	if len(document.Changes) == 0 {
 		return nil, nil
 	}
@@ -468,6 +528,7 @@ type StaticQuery string
 
 // ValidSort verifies that callers select only documented code-owned orderings.
 func ValidSort(value string) bool {
+	// Accept only symbolic orderings whose SQL remains defined by code, never caller-supplied query fragments.
 	switch value {
 	case "activation-desc", "kind-type", "artifact-type", "revision", "store":
 		return true
@@ -478,6 +539,8 @@ func ValidSort(value string) bool {
 
 // FilterValues rejects values that cannot fit a bounded indexed predicate.
 func FilterValues(values ...string) error {
+	// Bound predicate values by byte length and reject empty strings, ASCII control characters, and the delete character.
+	// SQL-like punctuation remains ordinary parameter data; this check does not construct or escape query syntax.
 	for _, value := range values {
 		if value == "" || len(value) > 8192 || strings.IndexFunc(value, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
 			return errors.New("invalid bounded filter value")
