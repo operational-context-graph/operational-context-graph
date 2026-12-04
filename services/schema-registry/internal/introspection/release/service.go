@@ -24,30 +24,43 @@ type RequestError struct {
 }
 
 // Error returns the underlying failure text without adding request metadata.
-func (e *RequestError) Error() string { return e.err.Error() }
+func (e *RequestError) Error() string {
+	// Keep response text identical to the underlying failure; metadata remains available separately.
+	return e.err.Error()
+}
 
 // Unwrap exposes the original failure for errors.Is and errors.As.
-func (e *RequestError) Unwrap() error { return e.err }
+func (e *RequestError) Unwrap() error {
+	// Preserve the original cause so metadata wrapping does not change error classification.
+	return e.err
+}
 
 // RequestMetadata returns resolved version metadata from an operation error.
 func RequestMetadata(err error) (model.CurrentState, string, bool) {
+	// Search the error chain so additional wrappers do not hide resolved request metadata.
 	var requestError *RequestError
 	if !errors.As(err, &requestError) {
 		return model.CurrentState{}, "", false
 	}
+
+	// Distinguish available metadata from the zero values returned for an unrelated error.
 	return requestError.Current, requestError.SelectedSchemaVersion, true
 }
 
 // withRequestMetadata wraps failures only after the current schema version resolves.
 func withRequestMetadata(current model.CurrentState, selected string, err error) error {
+	// Leave success and failures without a resolved current version unchanged.
 	if err == nil || current.SchemaVersion == "" {
 		return err
 	}
+
+	// Attach only the supplied resolved versions while retaining the original failure as the cause.
 	return &RequestError{Current: current, SelectedSchemaVersion: selected, err: err}
 }
 
 // WithRequestMetadata attaches safely resolved request versions to an error.
 func WithRequestMetadata(current model.CurrentState, selected string, err error) error {
+	// Apply the same metadata eligibility rules for callers outside this package.
 	return withRequestMetadata(current, selected, err)
 }
 
@@ -100,7 +113,10 @@ type Reader interface {
 type Service struct{ reader Reader }
 
 // New creates a release service backed by the supplied snapshot reader.
-func New(reader Reader) *Service { return &Service{reader: reader} }
+func New(reader Reader) *Service {
+	// Retain the reader for later request snapshots; construction performs no storage reads.
+	return &Service{reader: reader}
+}
 
 // Discovery contains the current activated release used by registry discovery.
 type Discovery struct{ Current model.Release }
@@ -108,14 +124,21 @@ type Discovery struct{ Current model.Release }
 // Discovery resolves current release metadata in one read snapshot.
 func (s *Service) Discovery(ctx context.Context) (Discovery, error) {
 	var result Discovery
+
+	// Resolve the current pointer and its activated release within one consistent snapshot.
 	err := s.reader.Read(ctx, func(readCtx context.Context, snapshot Snapshot) error {
 		release, err := snapshot.CurrentRelease(readCtx)
 		if err != nil {
+			// Preserve any pointer metadata resolved before the current-release lookup failed.
 			return withRequestMetadata(snapshot.CurrentState(), "", err)
 		}
+
+		// Publish discovery data only after the current release resolves successfully.
 		result.Current = release
 		return nil
 	})
+
+	// Propagate read-boundary failures as well as errors from the snapshot callback.
 	return result, err
 }
 
@@ -129,26 +152,36 @@ type ReleasePage struct {
 // cursor-bound snapshot ceiling rather than trusting a later current pointer.
 func (s *Service) List(ctx context.Context, before *int64, snapshotSequence *int64, limit int) (ReleasePage, error) {
 	var result ReleasePage
+
+	// Resolve current-release visibility and read the page within the same snapshot.
 	err := s.reader.Read(ctx, func(readCtx context.Context, snapshot Snapshot) error {
 		_, err := snapshot.CurrentRelease(readCtx)
 		if err != nil {
 			return withRequestMetadata(snapshot.CurrentState(), "", err)
 		}
+
+		// Use this snapshot's activation ceiling for an initial page unless the caller supplies a continuation ceiling.
 		state := snapshot.CurrentState()
 		ceiling := state.SnapshotSequence
 		if snapshotSequence != nil {
 			// A continuation retains its original ceiling even after newer releases activate.
 			ceiling = *snapshotSequence
 		}
+
+		// Apply the exclusive page position, inclusive activation ceiling, and query limit together.
 		items, err := snapshot.ReleasesAt(readCtx, before, ceiling, limit)
 		if err != nil {
 			return withRequestMetadata(state, "", err)
 		}
+
+		// Return the effective ceiling with the page so subsequent requests can retain the same activation boundary.
 		state.SnapshotSequence = ceiling
 		result.Current = state
 		result.Items = items
 		return nil
 	})
+
+	// Propagate read errors; callback failures preserve resolved metadata without publishing a page.
 	return result, err
 }
 
@@ -161,22 +194,33 @@ type Descriptor struct {
 // Get returns an activated release after checking its stored manifest's format and schema version.
 func (s *Service) Get(ctx context.Context, version string) (Descriptor, error) {
 	var result Descriptor
+
+	// Resolve current-release visibility before selecting another activated release in this snapshot.
 	err := s.reader.Read(ctx, func(readCtx context.Context, snapshot Snapshot) error {
 		_, err := snapshot.CurrentRelease(readCtx)
 		if err != nil {
 			return withRequestMetadata(snapshot.CurrentState(), "", err)
 		}
+
+		// Preserve current metadata on lookup failure without claiming that the requested version resolved.
 		state := snapshot.CurrentState()
 		release, err := snapshot.Release(readCtx, version)
 		if err != nil {
 			return withRequestMetadata(state, "", err)
 		}
+
+		// Require a valid manifest whose declared version agrees with the resolved release metadata.
+		// The selected version is available on errors only after the release lookup succeeds.
 		if parsed, parseErr := manifest.Parse(release.ManifestBytes); parseErr != nil || parsed.SchemaVersion != release.SchemaVersion {
 			return withRequestMetadata(state, version, fmt.Errorf("validate stored release manifest: %w", postgres.ErrInconsistentState))
 		}
+
+		// Publish the selected release and current pointer only after stored-manifest validation succeeds.
 		result = Descriptor{Current: state, Release: release}
 		return nil
 	})
+
+	// Return storage and validation failures without exposing a partially validated descriptor.
 	return result, err
 }
 
@@ -185,11 +229,15 @@ func (s *Service) Get(ctx context.Context, version string) (Descriptor, error) {
 func (s *Service) Compare(ctx context.Context, from, to string) (manifest.Changes, model.CurrentState, error) {
 	var changes manifest.Changes
 	var current model.CurrentState
+
+	// Read both endpoints, lineage evidence, and artifact payloads from one consistent snapshot.
 	err := s.reader.Read(ctx, func(readCtx context.Context, snapshot Snapshot) error {
 		_, err := snapshot.CurrentRelease(readCtx)
 		if err != nil {
 			return withRequestMetadata(snapshot.CurrentState(), "", err)
 		}
+
+		// Retain current metadata before looking up either endpoint; comparison does not expose a single selected version.
 		current = snapshot.CurrentState()
 		before, err := snapshot.Release(readCtx, from)
 		if err != nil {
@@ -199,9 +247,13 @@ func (s *Service) Compare(ctx context.Context, from, to string) (manifest.Change
 		if err != nil {
 			return withRequestMetadata(current, "", err)
 		}
+
+		// Reject identical or reversed endpoints before parsing manifests or loading compatibility evidence.
 		if before.SchemaVersion == after.SchemaVersion || before.ActivationSequence >= after.ActivationSequence {
 			return withRequestMetadata(current, "", ErrVersionsNotComparable)
 		}
+
+		// Require strict same-chain ancestry in addition to increasing activation sequence numbers.
 		isAncestor, err := snapshot.IsAncestor(readCtx, before.SchemaVersion, after.SchemaVersion)
 		// Activation order alone cannot prove ancestry when branches have disconnected lineage.
 		if err != nil {
@@ -210,6 +262,8 @@ func (s *Service) Compare(ctx context.Context, from, to string) (manifest.Change
 		if !isAncestor {
 			return withRequestMetadata(current, "", ErrVersionsNotComparable)
 		}
+
+		// Treat malformed stored endpoint manifests as inconsistent state rather than invalid client input.
 		beforeManifest, err := manifest.Parse(before.ManifestBytes)
 		if err != nil {
 			return withRequestMetadata(current, "", fmt.Errorf("parse stored source manifest: %w", postgres.ErrInconsistentState))
@@ -218,6 +272,7 @@ func (s *Service) Compare(ctx context.Context, from, to string) (manifest.Change
 		if err != nil {
 			return withRequestMetadata(current, "", fmt.Errorf("parse stored target manifest: %w", postgres.ErrInconsistentState))
 		}
+
 		artifacts := make(map[artifact.Dependency]artifact.Artifact)
 		// Endpoint payloads supply compatibility evidence; intermediate change summaries do not determine the net diff.
 		for _, entry := range append(append([]artifact.Artifact{}, beforeManifest.Artifacts...), afterManifest.Artifacts...) {
@@ -225,13 +280,19 @@ func (s *Service) Compare(ctx context.Context, from, to string) (manifest.Change
 			if artifactErr != nil {
 				return withRequestMetadata(current, "", artifactErr)
 			}
+
+			// Bind manifest identity metadata to stored payload metadata and bytes for compatibility analysis.
 			bound := entry.Metadata()
 			bound.Payload = artifact.Descriptor{MediaType: stored.Payload.MediaType, Digest: stored.Payload.Digest, Size: stored.Payload.Size}
 			bound.PayloadBytes = stored.Payload.Bytes
 			artifacts[artifact.Dependency{Kind: entry.Kind, Type: entry.Type, Revision: entry.Revision}] = bound
 		}
+
+		// Derive the net endpoint diff and preserve current metadata if compatibility analysis fails.
 		changes, err = manifest.Diff(beforeManifest, afterManifest, manifest.Context{Artifacts: artifacts})
 		return withRequestMetadata(current, "", err)
 	})
+
+	// Keep resolved current metadata available independently of comparison success.
 	return changes, current, err
 }
