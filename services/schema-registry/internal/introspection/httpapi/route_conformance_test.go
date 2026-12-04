@@ -25,6 +25,7 @@ type blockingConformanceReader struct {
 
 // Read signals boundary entry and returns only after the real request context is canceled.
 func (r blockingConformanceReader) Read(ctx context.Context, _ func(context.Context, release.Snapshot) error) error {
+	// Do not invoke the callback; expose entry and cancellation directly to isolate transport-driven admission cleanup.
 	close(r.started)
 	<-ctx.Done()
 	close(r.finished)
@@ -34,6 +35,7 @@ func (r blockingConformanceReader) Read(ctx context.Context, _ func(context.Cont
 // TestRouteConformanceFixture provides a stable precondition for the route
 // matrix. The fixture represents one pre-populated read-only release snapshot.
 func TestRouteConformanceFixture(t *testing.T) {
+	// Validate shared fixture prerequisites before the network matrix relies on their release and selection identities.
 	fixture := conformanceFixture(t)
 	assert.Equal(t, "1.0.0", fixture.current.SchemaVersion)
 	assert.Contains(t, fixture.releases, "1.0.0")
@@ -41,9 +43,11 @@ func TestRouteConformanceFixture(t *testing.T) {
 	assert.Contains(t, fixture.selections, "source-mapping/device-mapping")
 }
 
-// TestHTTPRouteConformance verifies every route's network-visible status, media type, cache policy, identity headers, and GET/HEAD body behavior.
-// Focused route tests verify route-specific response fields in detail.
+// TestHTTPRouteConformance verifies every route's network-visible status, media type, cache policy, identity headers,
+// and GET/HEAD body behavior. Focused route tests verify route-specific response fields in detail.
 func TestHTTPRouteConformance(t *testing.T) {
+	// Enumerate every route's public status, media type, and minimal
+	// content evidence independently from focused route tests.
 	for _, test := range []struct {
 		name        string
 		path        string
@@ -51,32 +55,177 @@ func TestHTTPRouteConformance(t *testing.T) {
 		mediaType   string
 		bodySnippet string
 	}{
-		{"registry", "/v1/registry", http.StatusOK, "application/json", `"schemaVersion":"1.0.0"`},
-		{"release collection", "/v1/releases", http.StatusOK, "application/json", `"items":[]`},
-		{"release descriptor", "/v1/releases/1.0.0", http.StatusOK, "application/json", `"schemaVersion":"1.0.0"`},
-		{"manifest", "/v1/releases/1.0.0/manifest", http.StatusOK, "application/vnd.apeiro.ocg.schema-release-manifest.v1+json", `"schemaVersion":"1.0.0"`},
-		{"changes validation", "/v1/changes?from=1.0.0&to=1.0.0", http.StatusBadRequest, "application/json", `"code":"versions-not-comparable"`},
-		{"release artifacts", "/v1/releases/1.0.0/artifacts", http.StatusOK, "application/json", `"artifactType":"device"`},
-		{"release artifact", "/v1/releases/1.0.0/artifacts/schema/device", http.StatusOK, "application/json", `"artifactRevision":"rev-schema"`},
-		{"immutable metadata", "/v1/artifacts/rev-schema/metadata", http.StatusOK, "application/json", `"artifactRevision":"rev-schema"`},
-		{"resource", "/v1/artifacts/rev-schema/resources/example", http.StatusOK, "text/plain", "resource"},
-		{"payload", "/v1/artifacts/rev-schema", http.StatusOK, "application/schema+json", `{"type":"object"}`},
-		{"canonical resource", "/v1/resources/schema/device/rev-schema", http.StatusOK, "application/schema+json", `{"type":"object"}`},
-		{"uri resolution", "/v1/releases/1.0.0/resolve?uri=https%3A%2F%2Fexample.test%2Fdevice", http.StatusTemporaryRedirect, "", ""},
-		{"artifact history", "/v1/artifact-kinds/schema/device/history", http.StatusOK, "application/json", `"items"`},
-		{"mapping package", "/v1/releases/1.0.0/source-mappings/device-mapping/package", http.StatusOK, "application/json", `"programs"`},
-		{"mapping", "/v1/releases/1.0.0/source-mappings/device-mapping", http.StatusOK, "application/json", `"engine"`},
-		{"source mapping metadata", "/v1/releases/1.0.0/schemas/device/source-mappings", http.StatusOK, "application/json", `"items"`},
-		{"source mapping packages", "/v1/releases/1.0.0/schemas/device/source-mappings/packages", http.StatusOK, "application/json", `"items"`},
-		{"contexts", "/v1/releases/1.0.0/schemas/device/contexts", http.StatusOK, "application/json", `"items"`},
-		{"schema package", "/v1/releases/1.0.0/schemas/device/package", http.StatusOK, "application/json", `"contexts"`},
-		{"schema content", "/v1/releases/1.0.0/schemas/device/content", http.StatusOK, "application/schema+json", `{"type":"object"}`},
-		{"schema stores", "/v1/releases/1.0.0/schemas/device/stores", http.StatusOK, "application/json", `"stores"`},
-		{"schema metadata", "/v1/releases/1.0.0/schemas/device", http.StatusOK, "application/json", `"schemaClass":"entity-type"`},
-		{"schema collection", "/v1/releases/1.0.0/schemas", http.StatusOK, "application/json", `"items"`},
-		{"mapping collection", "/v1/releases/1.0.0/source-mappings", http.StatusOK, "application/json", `"items"`},
+		{
+			"registry",
+			"/v1/registry",
+			http.StatusOK,
+			"application/json",
+			`"schemaVersion":"1.0.0"`,
+		},
+		{
+			"release collection",
+			"/v1/releases",
+			http.StatusOK,
+			"application/json",
+			`"items":[]`,
+		},
+		{
+			"release descriptor",
+			"/v1/releases/1.0.0",
+			http.StatusOK,
+			"application/json",
+			`"schemaVersion":"1.0.0"`,
+		},
+		{
+			"manifest",
+			"/v1/releases/1.0.0/manifest",
+			http.StatusOK,
+			"application/vnd.apeiro.ocg.schema-release-manifest.v1+json",
+			`"schemaVersion":"1.0.0"`,
+		},
+		{
+			"changes validation",
+			"/v1/changes?from=1.0.0&to=1.0.0",
+			http.StatusBadRequest,
+			"application/json",
+			`"code":"versions-not-comparable"`,
+		},
+		{
+			"release artifacts",
+			"/v1/releases/1.0.0/artifacts",
+			http.StatusOK,
+			"application/json",
+			`"artifactType":"device"`,
+		},
+		{
+			"release artifact",
+			"/v1/releases/1.0.0/artifacts/schema/device",
+			http.StatusOK,
+			"application/json",
+			`"artifactRevision":"rev-schema"`,
+		},
+		{
+			"immutable metadata",
+			"/v1/artifacts/rev-schema/metadata",
+			http.StatusOK,
+			"application/json",
+			`"artifactRevision":"rev-schema"`,
+		},
+		{
+			"resource",
+			"/v1/artifacts/rev-schema/resources/example",
+			http.StatusOK,
+			"text/plain",
+			"resource",
+		},
+		{
+			"payload",
+			"/v1/artifacts/rev-schema",
+			http.StatusOK,
+			"application/schema+json",
+			`{"type":"object"}`,
+		},
+		{
+			"canonical resource",
+			"/v1/resources/schema/device/rev-schema",
+			http.StatusOK,
+			"application/schema+json",
+			`{"type":"object"}`,
+		},
+		{
+			"uri resolution",
+			"/v1/releases/1.0.0/resolve?uri=https%3A%2F%2Fexample.test%2Fdevice",
+			http.StatusTemporaryRedirect,
+			"",
+			"",
+		},
+		{
+			"artifact history",
+			"/v1/artifact-kinds/schema/device/history",
+			http.StatusOK,
+			"application/json",
+			`"items"`,
+		},
+		{
+			"mapping package",
+			"/v1/releases/1.0.0/source-mappings/device-mapping/package",
+			http.StatusOK,
+			"application/json",
+			`"programs"`,
+		},
+		{
+			"mapping",
+			"/v1/releases/1.0.0/source-mappings/device-mapping",
+			http.StatusOK,
+			"application/json",
+			`"engine"`,
+		},
+		{
+			"source mapping metadata",
+			"/v1/releases/1.0.0/schemas/device/source-mappings",
+			http.StatusOK,
+			"application/json",
+			`"items"`,
+		},
+		{
+			"source mapping packages",
+			"/v1/releases/1.0.0/schemas/device/source-mappings/packages",
+			http.StatusOK,
+			"application/json",
+			`"items"`,
+		},
+		{
+			"contexts",
+			"/v1/releases/1.0.0/schemas/device/contexts",
+			http.StatusOK,
+			"application/json",
+			`"items"`,
+		},
+		{
+			"schema package",
+			"/v1/releases/1.0.0/schemas/device/package",
+			http.StatusOK,
+			"application/json",
+			`"contexts"`,
+		},
+		{
+			"schema content",
+			"/v1/releases/1.0.0/schemas/device/content",
+			http.StatusOK,
+			"application/schema+json",
+			`{"type":"object"}`,
+		},
+		{
+			"schema stores",
+			"/v1/releases/1.0.0/schemas/device/stores",
+			http.StatusOK,
+			"application/json",
+			`"stores"`,
+		},
+		{
+			"schema metadata",
+			"/v1/releases/1.0.0/schemas/device",
+			http.StatusOK,
+			"application/json",
+			`"schemaClass":"entity-type"`,
+		},
+		{
+			"schema collection",
+			"/v1/releases/1.0.0/schemas",
+			http.StatusOK,
+			"application/json",
+			`"items"`,
+		},
+		{
+			"mapping collection",
+			"/v1/releases/1.0.0/source-mappings",
+			http.StatusOK,
+			"application/json",
+			`"items"`,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// Use a fresh network server per resource while exercising both safe methods against the same controlled state.
 			client, baseURL := newHTTPConformanceClient(t, conformanceServer(t))
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
 				t.Run(method, func(t *testing.T) {
@@ -105,6 +254,7 @@ func TestHTTPRouteConformance(t *testing.T) {
 // TestHTTPDrainConformance verifies the externally visible ordering of drain:
 // readiness fails before newly admitted versioned requests can proceed.
 func TestHTTPDrainConformance(t *testing.T) {
+	// Drain before network probes so readiness and subsequent API traffic must both report unavailable.
 	server := conformanceServer(t)
 	client, baseURL := newHTTPConformanceClient(t, server)
 	server.Drain()
@@ -119,7 +269,8 @@ func TestHTTPDrainConformance(t *testing.T) {
 	assert.Equal(t, "no-cache", api.Header.Get("Cache-Control"))
 }
 
-// TestHTTPFailureConformance verifies network-visible failure classification, revalidation, cancellation cleanup, bounded overload, atomic integrity failures, and unchanged fixture state.
+// TestHTTPFailureConformance verifies network-visible failure classification, revalidation, cancellation cleanup,
+// bounded overload, atomic integrity failures, and unchanged fixture state.
 func TestHTTPFailureConformance(t *testing.T) {
 	// Network requests preserve 304 revalidation and route-specific 404, 406, and invalid-cursor 400 classifications.
 	t.Run("conditional, negotiation, missing, and invalid-cursor statuses traverse the API", func(t *testing.T) {
@@ -250,6 +401,7 @@ func TestHTTPFailureConformance(t *testing.T) {
 
 // TestHTTPOperationalProbeConformance verifies liveness and readiness support successful GET and HEAD over a real HTTP connection.
 func TestHTTPOperationalProbeConformance(t *testing.T) {
+	// Check operational probe method parity over actual transport rather than the in-process response recorder.
 	client, baseURL := newHTTPConformanceClient(t, conformanceServer(t))
 	for _, path := range []string{"/healthz", "/readyz"} {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
@@ -261,11 +413,15 @@ func TestHTTPOperationalProbeConformance(t *testing.T) {
 }
 
 // conformanceServer provides complete production routing backed by a stable controlled repository fixture.
-func conformanceServer(t *testing.T) *Server { return artifactTestServer(conformanceFixture(t)) }
+func conformanceServer(t *testing.T) *Server {
+	// Reuse full production routing over the complete stable conformance fixture.
+	return artifactTestServer(conformanceFixture(t))
+}
 
 // conformanceFixture combines canonical release bytes, mapping relationships, URI resolution, and logical history for network route coverage.
 func conformanceFixture(t *testing.T) *artifactTestSnapshot {
 	t.Helper()
+	// Extend the mapping fixture with authoritative release bytes and exact catalog/history entries needed by the route matrix.
 	fixture := mappingFixture()
 	manifest := mustTestManifest(t)
 	fixture.releases["1.0.0"] = model.Release{
@@ -273,14 +429,27 @@ func conformanceFixture(t *testing.T) *artifactTestSnapshot {
 		ManifestBytes: manifest, ManifestDigest: digest(manifest),
 		SourceRepository: "https://git.example.test/schema-model", SourceCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	}
-	fixture.uris["1.0.0\x00https://example.test/device"] = model.URIEntry{SchemaVersion: "1.0.0", URI: "https://example.test/device", ArtifactRevision: "rev-schema"}
-	fixture.history = []model.ReleaseArtifact{{SchemaVersion: "1.0.0", Kind: "schema", ArtifactType: "device", ArtifactRevision: "rev-schema", ActivationSequence: 1}}
+	fixture.uris["1.0.0\x00https://example.test/device"] = model.URIEntry{
+		SchemaVersion:    "1.0.0",
+		URI:              "https://example.test/device",
+		ArtifactRevision: "rev-schema",
+	}
+	fixture.history = []model.ReleaseArtifact{
+		{
+			SchemaVersion:      "1.0.0",
+			Kind:               "schema",
+			ArtifactType:       "device",
+			ArtifactRevision:   "rev-schema",
+			ActivationSequence: 1,
+		},
+	}
 	return fixture
 }
 
 // newHTTPConformanceClient starts test-owned HTTP routing with bounded requests, no automatic decompression, and no redirect following.
 func newHTTPConformanceClient(t *testing.T, server *Server) (*http.Client, string) {
 	t.Helper()
+	// Register test-owned listener cleanup and disable client transformations that would conceal wire-level server behavior.
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(httpServer.Close)
 	return &http.Client{
@@ -293,6 +462,7 @@ func newHTTPConformanceClient(t *testing.T, server *Server) (*http.Client, strin
 // requestConformance obtains a real identity-coded response with explicit headers for protocol assertions.
 func requestConformance(t *testing.T, client *http.Client, method, url string, headers http.Header) *http.Response {
 	t.Helper()
+	// Default to identity bytes, then append explicit caller headers without losing repeated field values.
 	request, err := http.NewRequestWithContext(context.Background(), method, url, nil)
 	require.NoError(t, err)
 	request.Header.Set("Accept-Encoding", "identity")
@@ -301,6 +471,7 @@ func requestConformance(t *testing.T, client *http.Client, method, url string, h
 			request.Header.Add(key, value)
 		}
 	}
+	// Leave response body ownership with the caller so status and body assertions can choose their own cleanup timing.
 	response, err := client.Do(request)
 	require.NoError(t, err)
 	return response
@@ -309,6 +480,7 @@ func requestConformance(t *testing.T, client *http.Client, method, url string, h
 // readConformanceBody requires successful complete-body retrieval for network content and atomic-failure assertions.
 func readConformanceBody(t *testing.T, response *http.Response) string {
 	t.Helper()
+	// Require a complete read so truncated network bodies cannot satisfy partial-content assertions accidentally.
 	bytes, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	return string(bytes)
@@ -336,6 +508,7 @@ func cloneConformanceFixture(t *testing.T, fixture *artifactTestSnapshot) *artif
 
 // mapsClone copies a map's entries without deep-copying reference-bearing values.
 func mapsClone[K comparable, V any](value map[K]V) map[K]V {
+	// Allocate a distinct map while deliberately preserving reference-bearing values without recursive copying.
 	result := make(map[K]V, len(value))
 	maps.Copy(result, value)
 	return result
@@ -344,5 +517,6 @@ func mapsClone[K comparable, V any](value map[K]V) map[K]V {
 // closeConformanceBody registers response cleanup without preventing later body assertions.
 func closeConformanceBody(t testing.TB, response *http.Response) {
 	t.Helper()
+	// Defer closure until test cleanup; callers may still inspect the unread body after registering this helper.
 	t.Cleanup(func() { require.NoError(t, response.Body.Close()) })
 }

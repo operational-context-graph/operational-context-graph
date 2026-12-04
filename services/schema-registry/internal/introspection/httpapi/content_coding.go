@@ -20,10 +20,12 @@ const (
 
 // NegotiateCoding selects identity or deterministic gzip.
 func NegotiateCoding(acceptEncoding string) (ContentCoding, bool) {
+	// Missing coding preferences select uncompressed bytes without consulting wildcard or quality rules.
 	if strings.TrimSpace(acceptEncoding) == "" {
 		return Identity, true
 	}
 	qualities := parseCodingQualities(acceptEncoding)
+	// An explicit gzip quality overrides wildcard preferences; identity has its own implicit acceptance rules.
 	gzipQuality, gzipSpecified := qualities["gzip"]
 	if !gzipSpecified {
 		gzipQuality, gzipSpecified = qualities["*"]
@@ -41,6 +43,7 @@ func NegotiateCoding(acceptEncoding string) (ContentCoding, bool) {
 			identity = 1
 		}
 	}
+	// Prefer identity on positive ties and reject the request when neither supported representation is acceptable.
 	if gzipQuality > identity && gzipQuality > 0 {
 		return Gzip, true
 	}
@@ -52,6 +55,7 @@ func NegotiateCoding(acceptEncoding string) (ContentCoding, bool) {
 
 // parseCodingQualities retains the highest quality for each coding and treats invalid quality values as unacceptable.
 func parseCodingQualities(header string) map[string]float64 {
+	// Normalize coding names and collect quality values independently for each comma-separated preference.
 	qualities := make(map[string]float64)
 	for _, item := range strings.Split(header, ",") {
 		fields := strings.Split(strings.TrimSpace(item), ";")
@@ -74,6 +78,7 @@ func parseCodingQualities(header string) map[string]float64 {
 				}
 			}
 		}
+		// Repeated coding entries retain their highest parsed quality rather than depending on field order.
 		if previous, found := qualities[name]; !found || q > previous {
 			qualities[name] = q
 		}
@@ -83,18 +88,21 @@ func parseCodingQualities(header string) map[string]float64 {
 
 // EncodeRepresentation returns either identity bytes or a deterministic RFC 1952 stream.
 func EncodeRepresentation(identity []byte, coding ContentCoding) ([]byte, error) {
+	// Supply an uncanceled context for callers that do not manage request-scoped cancellation.
 	return EncodeRepresentationContext(context.Background(), identity, coding)
 }
 
 // EncodeRepresentationContext returns either identity bytes or a deterministic
 // RFC 1952 stream. It checks cancellation between bounded write chunks.
 func EncodeRepresentationContext(ctx context.Context, identity []byte, coding ContentCoding) ([]byte, error) {
+	// Honor cancellation before copying identity bytes or allocating a compressor.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if coding == Identity {
 		return append([]byte(nil), identity...), nil
 	}
+	// Build gzip completely in memory; partial streams never escape when cancellation or writing fails.
 	var compressed bytes.Buffer
 	writer, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
 	if err != nil {
@@ -103,6 +111,7 @@ func EncodeRepresentationContext(ctx context.Context, identity []byte, coding Co
 	writer.ModTime = time.Unix(0, 0)
 	// Fixed gzip metadata gives identical content identical encoded bytes and representation validators.
 	writer.OS = 255
+	// Check cancellation between bounded writes rather than compressing a large artifact in one uninterrupted call.
 	for len(identity) > 0 {
 		if err := ctx.Err(); err != nil {
 			_ = writer.Close()
@@ -115,6 +124,7 @@ func EncodeRepresentationContext(ctx context.Context, identity []byte, coding Co
 		}
 		identity = identity[count:]
 	}
+	// Finalize the checksum and trailer before exposing the selected compressed representation.
 	if err := writer.Close(); err != nil {
 		return nil, err
 	}
@@ -123,6 +133,7 @@ func EncodeRepresentationContext(ctx context.Context, identity []byte, coding Co
 
 // decompress decodes a complete gzip response for exact-byte representation checks in package tests.
 func decompress(data []byte) ([]byte, error) {
+	// Decode the complete fixture stream and close the reader even when reading fails.
 	reader, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, err

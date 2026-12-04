@@ -33,6 +33,7 @@ type releaseTestReader struct {
 
 // Read invokes the route's snapshot callback unless an injected storage failure prevents it.
 func (r releaseTestReader) Read(ctx context.Context, fn func(context.Context, release.Snapshot) error) error {
+	// An injected boundary failure prevents callback execution; otherwise preserve the caller's context and supplied snapshot.
 	if r.err != nil {
 		return r.err
 	}
@@ -52,10 +53,14 @@ type releaseTestSnapshot struct {
 }
 
 // CurrentState returns controlled current and paging coordinates.
-func (s *releaseTestSnapshot) CurrentState() model.CurrentState { return s.current }
+func (s *releaseTestSnapshot) CurrentState() model.CurrentState {
+	// Return current identity and paging coordinates by value without performing a release lookup.
+	return s.current
+}
 
 // CurrentRelease resolves fixture state before an optional hook simulates a concurrent pointer change.
 func (s *releaseTestSnapshot) CurrentRelease(context.Context) (model.Release, error) {
+	// Capture the original pointer's release before a one-shot hook changes fixture state for later reads.
 	result, err := s.Release(context.Background(), s.current.SchemaVersion)
 	if s.afterCurrentRelease != nil {
 		after := s.afterCurrentRelease
@@ -67,6 +72,7 @@ func (s *releaseTestSnapshot) CurrentRelease(context.Context) (model.Release, er
 
 // Release hides explicitly inactive fixtures and reports absent versions as ErrNotFound.
 func (s *releaseTestSnapshot) Release(_ context.Context, version string) (model.Release, error) {
+	// Hide explicitly inactive versions before scanning configured visible releases; cancellation is not modeled here.
 	if s.hidden[version] {
 		return model.Release{}, postgres.ErrNotFound
 	}
@@ -80,9 +86,11 @@ func (s *releaseTestSnapshot) Release(_ context.Context, version string) (model.
 
 // ReleasesAt applies exclusive continuation and inclusive ceiling bounds, unless a custom page supplies controlled shapes.
 func (s *releaseTestSnapshot) ReleasesAt(_ context.Context, before *int64, max int64, limit int) ([]model.Release, error) {
+	// Let custom pages control exceptional shapes; default fixtures already store releases in descending activation order.
 	if s.page != nil {
 		return s.page(before, max, limit), nil
 	}
+	// Apply the inclusive ceiling and exclusive last position, stopping when the requested lookahead limit is reached.
 	var result []model.Release
 	for _, r := range s.releases {
 		if r.ActivationSequence <= max && (before == nil || r.ActivationSequence < *before) {
@@ -97,6 +105,7 @@ func (s *releaseTestSnapshot) ReleasesAt(_ context.Context, before *int64, max i
 
 // IsAncestor supplies connected ancestry by default and supports disconnected or corrupt lineage overrides.
 func (s *releaseTestSnapshot) IsAncestor(context.Context, string, string) (bool, error) {
+	// Ignore endpoints intentionally and supply only the lineage outcome configured for the current test.
 	if s.lineageErr != nil {
 		return false, s.lineageErr
 	}
@@ -108,6 +117,7 @@ func (s *releaseTestSnapshot) IsAncestor(context.Context, string, string) (bool,
 
 // Artifact supplies comparison bytes, falling back to any configured artifact when no exact fixture revision exists.
 func (s *releaseTestSnapshot) Artifact(_ context.Context, revision string) (model.Artifact, error) {
+	// Prefer exact revision evidence, but retain the fixture's permissive fallback rather than modeling strict production lookup.
 	value, ok := s.artifacts[revision]
 	if !ok {
 		for _, value = range s.artifacts {
@@ -120,69 +130,92 @@ func (s *releaseTestSnapshot) Artifact(_ context.Context, revision string) (mode
 
 // ReleaseArtifact reports absent selections outside the release-route fixture's scope.
 func (*releaseTestSnapshot) ReleaseArtifact(context.Context, string, string, string) (model.Artifact, error) {
+	// Fulfill the shared interface without modeling artifact selections or inspecting the ignored lookup coordinates.
 	return model.Artifact{}, postgres.ErrNotFound
 }
 
 // ReleaseArtifacts reports absent collections outside the release-route fixture's scope.
 func (*releaseTestSnapshot) ReleaseArtifacts(context.Context, string, model.ArtifactFilter, *string, *string, int) ([]model.Artifact, error) {
+	// Reject every artifact collection lookup; filter and pagination behavior require the dedicated artifact fixture.
 	return nil, postgres.ErrNotFound
 }
 
 // ArtifactHistory reports absent logical history in release-route fixtures.
 func (*releaseTestSnapshot) ArtifactHistory(context.Context, string, string, *int64, int64, int) ([]model.ReleaseArtifact, error) {
+	// Report absence regardless of logical identity or paging arguments because this fixture models release routes only.
 	return nil, postgres.ErrNotFound
 }
 
 // Resources reports absent resource metadata in release-route fixtures.
 func (*releaseTestSnapshot) Resources(context.Context, string) ([]model.Resource, error) {
+	// Keep resource metadata outside this fixture's supported read surface.
 	return nil, postgres.ErrNotFound
 }
 
 // Resource reports absent resource content in release-route fixtures.
 func (*releaseTestSnapshot) Resource(context.Context, string, string) (model.Resource, error) {
+	// Return absence for every resource owner/name pair without simulating content storage.
 	return model.Resource{}, postgres.ErrNotFound
 }
 
 // Dependencies reports absent projected dependencies outside comparison payload evidence.
 func (*releaseTestSnapshot) Dependencies(context.Context, string) ([]model.Dependency, error) {
+	// Comparisons obtain evidence from payloads; projected dependency reads remain unsupported in this fixture.
 	return nil, postgres.ErrNotFound
 }
 
 // ContextBindings reports absent context projections in release-route fixtures.
 func (*releaseTestSnapshot) ContextBindings(context.Context, string, string) ([]model.SchemaContextBinding, error) {
+	// Satisfy the snapshot contract without providing selected context relationship evidence.
 	return nil, postgres.ErrNotFound
 }
 
 // StorageEntries reports absent logical store projections in release-route fixtures.
 func (*releaseTestSnapshot) StorageEntries(context.Context, string, string) ([]model.StorageEntry, error) {
+	// Treat all release/type placement lookups as absent rather than fabricating logical assignments.
 	return nil, postgres.ErrNotFound
 }
 
 // URIEntry reports absent URI catalog projections in release-route fixtures.
 func (*releaseTestSnapshot) URIEntry(context.Context, string, string) (model.URIEntry, error) {
+	// Do not model URI resolution in the release-discovery fixture.
 	return model.URIEntry{}, postgres.ErrNotFound
 }
 
 // SourceMapping reports absent logical mapping details in release-route fixtures.
 func (*releaseTestSnapshot) SourceMapping(context.Context, string, string) (model.SourceMappingDetail, error) {
+	// Report absent mapping metadata regardless of the ignored release and source coordinates.
 	return model.SourceMappingDetail{}, postgres.ErrNotFound
 }
 
 // SourceMappingByRevision reports absent revision mapping details in release-route fixtures.
 func (*releaseTestSnapshot) SourceMappingByRevision(context.Context, string, string) (model.SourceMappingDetail, error) {
+	// Leave revision-resolved mapping projections to artifact fixtures while preserving interface compatibility.
 	return model.SourceMappingDetail{}, postgres.ErrNotFound
 }
 
 // TestReleaseDiscoveryAndManifestConditionals verifies discovery links, exact manifest bytes, version headers, HEAD parity, and representation-specific conditional responses.
 func TestReleaseDiscoveryAndManifestConditionals(t *testing.T) {
+	// Arrange canonical manifest bytes and a matching current pointer before capturing discovery identity and links.
 	manifest := mustTestManifest(t)
-	release := model.Release{SchemaVersion: "1.0.0", ManifestDigest: digest(manifest), ManifestBytes: manifest, SourceRepository: "https://git.example.test/schema-model", SourceCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ActivationSequence: 1}
-	snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1}, releases: []model.Release{release}}
+	release := model.Release{
+		SchemaVersion:      "1.0.0",
+		ManifestDigest:     digest(manifest),
+		ManifestBytes:      manifest,
+		SourceRepository:   "https://git.example.test/schema-model",
+		SourceCommit:       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		ActivationSequence: 1,
+	}
+	snapshot := &releaseTestSnapshot{
+		current:  model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1},
+		releases: []model.Release{release},
+	}
 	server := releaseTestServer(snapshot)
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/registry", nil))
 	require.Equal(t, http.StatusOK, response.Code)
 	assert.Equal(t, "1.0.0", response.Header().Get("Schema-Version"))
+
 	var body v1.Registry
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 	assert.Equal(t, "1.0.0", body.SchemaVersion)
@@ -196,6 +229,8 @@ func TestReleaseDiscoveryAndManifestConditionals(t *testing.T) {
 		"sourceMappings": "/v1/releases/1.0.0/source-mappings",
 		"releases":       "/v1/releases",
 	}, body.Links)
+
+	// Revalidation uses the complete discovery representation, including changes to server-owned navigation links.
 	tag := response.Header().Get("ETag")
 	response = httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/registry", nil)
@@ -221,6 +256,7 @@ func TestReleaseDiscoveryAndManifestConditionals(t *testing.T) {
 	assert.Equal(t, "application/json", response.Header().Get("Content-Type"))
 	assert.Empty(t, response.Body.String())
 
+	// Check selected descriptor headers and exact-manifest HEAD integrity independently from current discovery.
 	response = httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/releases/1.0.0", nil))
 	require.Equal(t, http.StatusOK, response.Code)
@@ -238,6 +274,7 @@ func TestReleaseDiscoveryAndManifestConditionals(t *testing.T) {
 
 // TestRegistryDiscoveryUsesOneControlledCurrentReleaseSnapshot verifies pointer changes cannot mix release identity, digest, links, and response headers.
 func TestRegistryDiscoveryUsesOneControlledCurrentReleaseSnapshot(t *testing.T) {
+	// Change the fixture pointer immediately after resolving the first release to expose accidental mixed-snapshot assembly.
 	first := model.Release{SchemaVersion: "1.0.0", ManifestDigest: "sha-256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 	second := model.Release{SchemaVersion: "1.1.0", ManifestDigest: "sha-256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
 	snapshot := &releaseTestSnapshot{
@@ -260,6 +297,7 @@ func TestRegistryDiscoveryUsesOneControlledCurrentReleaseSnapshot(t *testing.T) 
 	assert.Equal(t, "/v1/releases/1.0.0", firstBody.Links["release"])
 	assert.Equal(t, "/v1/releases/1.0.0/manifest", firstBody.Links["manifest"])
 
+	// The following request may observe the new pointer, but the first response must remain internally consistent.
 	secondResponse := httptest.NewRecorder()
 	server.Handler().ServeHTTP(secondResponse, httptest.NewRequest(http.MethodGet, "/v1/registry", nil))
 	require.Equal(t, http.StatusOK, secondResponse.Code)
@@ -273,9 +311,18 @@ func TestRegistryDiscoveryUsesOneControlledCurrentReleaseSnapshot(t *testing.T) 
 
 // TestReleaseRoutesMapPreCommitRepresentationFailure verifies failed response construction returns a safe integrity error instead of committing success.
 func TestReleaseRoutesMapPreCommitRepresentationFailure(t *testing.T) {
+	// Cancel the request before encoding while leaving discovery data valid to isolate response-construction failure handling.
 	manifest := mustTestManifest(t)
-	current := model.Release{SchemaVersion: "1.0.0", ManifestDigest: digest(manifest), ManifestBytes: manifest, ActivationSequence: 1}
-	snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: current.SchemaVersion, ActivationSequence: 1, SnapshotSequence: 1}, releases: []model.Release{current}}
+	current := model.Release{
+		SchemaVersion:      "1.0.0",
+		ManifestDigest:     digest(manifest),
+		ManifestBytes:      manifest,
+		ActivationSequence: 1,
+	}
+	snapshot := &releaseTestSnapshot{
+		current:  model.CurrentState{SchemaVersion: current.SchemaVersion, ActivationSequence: 1, SnapshotSequence: 1},
+		releases: []model.Release{current},
+	}
 	server := releaseTestServer(snapshot)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -290,11 +337,30 @@ func TestReleaseRoutesMapPreCommitRepresentationFailure(t *testing.T) {
 // TestReleaseCollectionPaginatesControlledSnapshot verifies descending pages retain their original activation ceiling after newer releases appear.
 // Items preserve predecessor, provenance, compatibility, and links; invalid or repeated query parameters return bad-request responses.
 func TestReleaseCollectionPaginatesControlledSnapshot(t *testing.T) {
+	// Arrange linked releases with provenance and compatibility, then request one item plus continuation evidence.
 	previousVersion, previousDigest := "1.0.0", "sha-256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "2.0.0", ActivationSequence: 2, SnapshotSequence: 2}, releases: []model.Release{
-		{SchemaVersion: "2.0.0", ManifestDigest: "sha-256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", PreviousSchemaVersion: &previousVersion, PreviousManifestDigest: &previousDigest, SourceRepository: "https://git.example.test/repo", SourceCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Changes: []byte(`{"compatibility":"additive"}`), ActivationSequence: 2},
-		{SchemaVersion: "1.0.0", ManifestDigest: "sha-256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", SourceRepository: "https://git.example.test/repo", SourceCommit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", ActivationSequence: 1},
-	}}
+	snapshot := &releaseTestSnapshot{
+		current: model.CurrentState{SchemaVersion: "2.0.0", ActivationSequence: 2, SnapshotSequence: 2},
+		releases: []model.Release{
+			{
+				SchemaVersion:          "2.0.0",
+				ManifestDigest:         "sha-256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				PreviousSchemaVersion:  &previousVersion,
+				PreviousManifestDigest: &previousDigest,
+				SourceRepository:       "https://git.example.test/repo",
+				SourceCommit:           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				Changes:                []byte(`{"compatibility":"additive"}`),
+				ActivationSequence:     2,
+			},
+			{
+				SchemaVersion:      "1.0.0",
+				ManifestDigest:     "sha-256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				SourceRepository:   "https://git.example.test/repo",
+				SourceCommit:       "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				ActivationSequence: 1,
+			},
+		},
+	}
 	server := releaseTestServer(snapshot)
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/releases?limit=1", nil))
@@ -331,10 +397,23 @@ func TestReleaseCollectionPaginatesControlledSnapshot(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, serveStatus(server, "/v1/releases?limit=1001"))
 }
 
-// TestReleaseCollectionDefaultAndSingleEntryShapes verifies default limits and single-entry pages produce complete envelopes without unnecessary cursors.
-// Initial releases use null predecessor and continuation fields and omit absent compatibility metadata.
+// TestReleaseCollectionDefaultAndSingleEntryShapes verifies default limits and single-entry pages produce complete
+// envelopes without unnecessary cursors. Initial releases use null predecessor and continuation fields and omit absent
+// compatibility metadata.
 func TestReleaseCollectionDefaultAndSingleEntryShapes(t *testing.T) {
-	snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1}, releases: []model.Release{{SchemaVersion: "1.0.0", ManifestDigest: "sha-256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", SourceRepository: "https://git.example.test/repo", SourceCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ActivationSequence: 1}}}
+	// A single initial release requires neither predecessor evidence, compatibility metadata, nor a continuation token.
+	snapshot := &releaseTestSnapshot{
+		current: model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1},
+		releases: []model.Release{
+			{
+				SchemaVersion:      "1.0.0",
+				ManifestDigest:     "sha-256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				SourceRepository:   "https://git.example.test/repo",
+				SourceCommit:       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				ActivationSequence: 1,
+			},
+		},
+	}
 	server := releaseTestServer(snapshot)
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/releases", nil))
@@ -346,8 +425,13 @@ func TestReleaseCollectionDefaultAndSingleEntryShapes(t *testing.T) {
 
 // TestReleaseCollectionSupportsEmptyAndMaximumPages verifies empty collections remain arrays and the maximum page limit is accepted.
 func TestReleaseCollectionSupportsEmptyAndMaximumPages(t *testing.T) {
+	// Override paging to return an empty collection while keeping a valid current release available.
 	current := model.Release{SchemaVersion: "1.0.0", ActivationSequence: 1}
-	empty := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1}, releases: []model.Release{current}, page: func(*int64, int64, int) []model.Release { return nil }}
+	empty := &releaseTestSnapshot{
+		current:  model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1},
+		releases: []model.Release{current},
+		page:     func(*int64, int64, int) []model.Release { return nil },
+	}
 	server := releaseTestServer(empty)
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/releases", nil))
@@ -355,11 +439,16 @@ func TestReleaseCollectionSupportsEmptyAndMaximumPages(t *testing.T) {
 	assert.Contains(t, response.Body.String(), `"items":[]`)
 	assert.Contains(t, response.Body.String(), `"nextCursor":null`)
 
+	// Supply one row beyond the maximum public page size to require a nonempty continuation.
 	items := make([]model.Release, 1001)
 	for index := range items {
 		items[index] = model.Release{SchemaVersion: "1.0.0", ActivationSequence: int64(1001 - index)}
 	}
-	maximum := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1001, SnapshotSequence: 1001}, releases: []model.Release{{SchemaVersion: "1.0.0", ActivationSequence: 1001}}, page: func(_ *int64, _ int64, limit int) []model.Release { return items[:limit] }}
+	maximum := &releaseTestSnapshot{
+		current:  model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1001, SnapshotSequence: 1001},
+		releases: []model.Release{{SchemaVersion: "1.0.0", ActivationSequence: 1001}},
+		page:     func(_ *int64, _ int64, limit int) []model.Release { return items[:limit] },
+	}
 	server = releaseTestServer(maximum)
 	response = httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/releases?limit=1000", nil))
@@ -373,6 +462,7 @@ func TestReleaseCollectionSupportsEmptyAndMaximumPages(t *testing.T) {
 // TestReleaseRoutesMapNoActiveAndNotFound verifies unavailable registry state and unknown releases map to distinct public errors.
 // No-active-release responses omit version headers; malformed selected versions retain only the resolved current version.
 func TestReleaseRoutesMapNoActiveAndNotFound(t *testing.T) {
+	// Start with an unavailable current pointer, then contrast a healthy registry containing no requested selected release.
 	server := releaseTestServer(&releaseTestSnapshot{})
 	server.releases = release.New(releaseTestReader{err: postgres.ErrNoActiveRelease})
 	response := httptest.NewRecorder()
@@ -391,7 +481,10 @@ func TestReleaseRoutesMapNoActiveAndNotFound(t *testing.T) {
 	assert.Empty(t, response.Header().Get("Schema-Version"))
 	assert.Contains(t, response.Body.String(), `"code":"no-active-release"`)
 
-	server = releaseTestServer(&releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1}, releases: []model.Release{{SchemaVersion: "1.0.0", ActivationSequence: 1}}})
+	server = releaseTestServer(&releaseTestSnapshot{
+		current:  model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1},
+		releases: []model.Release{{SchemaVersion: "1.0.0", ActivationSequence: 1}},
+	})
 	assert.Equal(t, http.StatusNotFound, serveStatus(server, "/v1/releases/2.0.0"))
 	response = httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodHead, "/v1/releases/not-a-version", nil))
@@ -403,6 +496,7 @@ func TestReleaseRoutesMapNoActiveAndNotFound(t *testing.T) {
 
 // TestReleaseValidationErrorsReportNoActiveRelease verifies missing current activation takes precedence over invalid application parameters.
 func TestReleaseValidationErrorsReportNoActiveRelease(t *testing.T) {
+	// Make the read boundary unavailable so both malformed requests and valid continuations report registry availability first.
 	server := releaseTestServer(&releaseTestSnapshot{})
 	server.releases = release.New(releaseTestReader{err: postgres.ErrNoActiveRelease})
 	for _, test := range []struct {
@@ -424,7 +518,14 @@ func TestReleaseValidationErrorsReportNoActiveRelease(t *testing.T) {
 			}
 		})
 	}
-	token, err := server.cursors.Encode(pagination.Payload{Resource: "releases", Limit: 100, Sort: "activation-desc", Filters: map[string]string{}, Last: "1", Snapshot: "1"})
+	token, err := server.cursors.Encode(pagination.Payload{
+		Resource: "releases",
+		Limit:    100,
+		Sort:     "activation-desc",
+		Filters:  map[string]string{},
+		Last:     "1",
+		Snapshot: "1",
+	})
 	require.NoError(t, err)
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/releases?cursor="+token, nil))
@@ -435,8 +536,19 @@ func TestReleaseValidationErrorsReportNoActiveRelease(t *testing.T) {
 
 // TestReleaseCollectionAcceptsCursorAfterElapsedTime verifies a valid continuation succeeds without a cursor-expired error.
 func TestReleaseCollectionAcceptsCursorAfterElapsedTime(t *testing.T) {
-	server := releaseTestServer(&releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1}, releases: []model.Release{{SchemaVersion: "1.0.0", ActivationSequence: 1}}})
-	token, err := server.cursors.Encode(pagination.Payload{Resource: "releases", Limit: 1, Sort: "activation-desc", Filters: map[string]string{}, Last: "1", Snapshot: "1"})
+	// Encode a stateless continuation directly; no clock advancement or server-held cursor lifetime is required.
+	server := releaseTestServer(&releaseTestSnapshot{
+		current:  model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1},
+		releases: []model.Release{{SchemaVersion: "1.0.0", ActivationSequence: 1}},
+	})
+	token, err := server.cursors.Encode(pagination.Payload{
+		Resource: "releases",
+		Limit:    1,
+		Sort:     "activation-desc",
+		Filters:  map[string]string{},
+		Last:     "1",
+		Snapshot: "1",
+	})
 	require.NoError(t, err)
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/releases?limit=1&cursor="+token, nil))
@@ -445,11 +557,24 @@ func TestReleaseCollectionAcceptsCursorAfterElapsedTime(t *testing.T) {
 	assert.NotContains(t, response.Body.String(), `"cursor-expired"`)
 }
 
-// TestManifestSupportsGzipAndRejectsNoncanonicalBytes verifies negotiated gzip preserves exact canonical content and invalid stored manifests fail before success.
+// TestManifestSupportsGzipAndRejectsNoncanonicalBytes verifies negotiated gzip preserves exact canonical content
+// and invalid stored manifests fail before success.
 func TestManifestSupportsGzipAndRejectsNoncanonicalBytes(t *testing.T) {
+	// Establish exact canonical identity content before checking coding negotiation and lossless gzip output.
 	manifest := mustTestManifest(t)
-	release := model.Release{SchemaVersion: "1.0.0", ManifestDigest: digest(manifest), ManifestBytes: manifest, SourceRepository: "https://git.example.test/schema-model", SourceCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ActivationSequence: 1}
-	snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1}, releases: []model.Release{release}}
+	release := model.Release{
+		SchemaVersion:      "1.0.0",
+		ManifestDigest:     digest(manifest),
+		ManifestBytes:      manifest,
+		SourceRepository:   "https://git.example.test/schema-model",
+		SourceCommit:       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		ActivationSequence: 1,
+	}
+	snapshot := &releaseTestSnapshot{current: model.CurrentState{
+		SchemaVersion:      "1.0.0",
+		ActivationSequence: 1,
+		SnapshotSequence:   1,
+	}, releases: []model.Release{release}}
 	server := releaseTestServer(snapshot)
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/releases/1.0.0/manifest", nil))
@@ -458,6 +583,7 @@ func TestManifestSupportsGzipAndRejectsNoncanonicalBytes(t *testing.T) {
 	assert.Equal(t, "application/vnd.apeiro.ocg.schema-release-manifest.v1+json", response.Header().Get("Content-Type"))
 	assert.Equal(t, `"`+release.ManifestDigest+`"`, response.Header().Get("ETag"))
 	assert.Equal(t, release.ManifestDigest, response.Header().Get("Manifest-Digest"))
+
 	response = httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodHead, "/v1/releases/1.0.0/manifest", nil)
 	request.Header.Set("Accept-Encoding", "identity;q=0, gzip;q=0")
@@ -466,23 +592,28 @@ func TestManifestSupportsGzipAndRejectsNoncanonicalBytes(t *testing.T) {
 	assert.Equal(t, "1.0.0", response.Header().Get("Schema-Version"))
 	assert.Equal(t, "1.0.0", response.Header().Get("Selected-Schema-Version"))
 	assert.Empty(t, response.Body.String())
+
 	response = httptest.NewRecorder()
 	request = httptest.NewRequest(http.MethodGet, "/v1/releases/1.0.0/manifest", nil)
 	request.Header.Set("Accept-Encoding", "gzip")
 	server.Handler().ServeHTTP(response, request)
 	require.Equal(t, http.StatusOK, response.Code)
 	require.Equal(t, "gzip", response.Header().Get("Content-Encoding"))
+
 	reader, err := gzip.NewReader(response.Body)
 	require.NoError(t, err)
+
 	body, err := io.ReadAll(reader)
 	require.NoError(t, err)
 	require.NoError(t, reader.Close())
 	assert.Equal(t, manifest, body)
 
+	// Keep declared digest aligned while making stored encoding noncanonical, then test missing authoritative bytes separately.
 	release.ManifestBytes = append(release.ManifestBytes, '\n')
 	release.ManifestDigest = digest(release.ManifestBytes)
 	snapshot.releases = []model.Release{release}
 	assert.Equal(t, http.StatusInternalServerError, serveStatus(server, "/v1/releases/1.0.0/manifest"))
+
 	release.ManifestBytes = nil
 	release.ManifestDigest = ""
 	snapshot.releases = []model.Release{release}
@@ -491,9 +622,18 @@ func TestManifestSupportsGzipAndRejectsNoncanonicalBytes(t *testing.T) {
 
 // TestReleaseHeadErrorsSuppressBodiesAfterNegotiation verifies unacceptable media requests retain resolved version headers and return bodyless HEAD errors.
 func TestReleaseHeadErrorsSuppressBodiesAfterNegotiation(t *testing.T) {
+	// Resolve valid selected resources before rejecting their media type, retaining both version headers on bodyless HEAD errors.
 	manifest := mustTestManifest(t)
-	current := model.Release{SchemaVersion: "1.0.0", ManifestDigest: digest(manifest), ManifestBytes: manifest, ActivationSequence: 1}
-	server := releaseTestServer(&releaseTestSnapshot{current: model.CurrentState{SchemaVersion: current.SchemaVersion, ActivationSequence: 1, SnapshotSequence: 1}, releases: []model.Release{current}})
+	current := model.Release{
+		SchemaVersion:      "1.0.0",
+		ManifestDigest:     digest(manifest),
+		ManifestBytes:      manifest,
+		ActivationSequence: 1,
+	}
+	server := releaseTestServer(&releaseTestSnapshot{
+		current:  model.CurrentState{SchemaVersion: current.SchemaVersion, ActivationSequence: 1, SnapshotSequence: 1},
+		releases: []model.Release{current},
+	})
 	for _, path := range []string{"/v1/releases/1.0.0", "/v1/releases/1.0.0/manifest"} {
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodHead, path, nil)
@@ -506,17 +646,27 @@ func TestReleaseHeadErrorsSuppressBodiesAfterNegotiation(t *testing.T) {
 	}
 }
 
-// TestReleaseDescriptorSupportsHeadAndOptionalFields verifies descriptor HEAD parity and correct inclusion or omission of predecessor and change metadata.
+// TestReleaseDescriptorSupportsHeadAndOptionalFields verifies descriptor HEAD parity and correct inclusion
+// or omission of predecessor and change metadata.
 func TestReleaseDescriptorSupportsHeadAndOptionalFields(t *testing.T) {
+	// Arrange a successor with predecessor evidence but no stored change summary before comparing GET and HEAD metadata.
 	initial := mustTestManifest(t)
 	currentManifest := versionedManifest(t, initial, "1.0.1", digest(initial))
 	previousVersion, previousDigest := "1.0.0", digest(initial)
 	current := model.Release{
-		SchemaVersion: "1.0.1", ManifestDigest: digest(currentManifest), ManifestBytes: currentManifest,
-		PreviousSchemaVersion: &previousVersion, PreviousManifestDigest: &previousDigest,
-		SourceRepository: "https://git.example.test/schema-model", SourceCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ActivationSequence: 2,
+		SchemaVersion:          "1.0.1",
+		ManifestDigest:         digest(currentManifest),
+		ManifestBytes:          currentManifest,
+		PreviousSchemaVersion:  &previousVersion,
+		PreviousManifestDigest: &previousDigest,
+		SourceRepository:       "https://git.example.test/schema-model",
+		SourceCommit:           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		ActivationSequence:     2,
 	}
-	snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.1", ActivationSequence: 2, SnapshotSequence: 2}, releases: []model.Release{current}}
+	snapshot := &releaseTestSnapshot{
+		current:  model.CurrentState{SchemaVersion: "1.0.1", ActivationSequence: 2, SnapshotSequence: 2},
+		releases: []model.Release{current},
+	}
 	server := releaseTestServer(snapshot)
 
 	response := httptest.NewRecorder()
@@ -552,6 +702,7 @@ func TestReleaseDescriptorSupportsHeadAndOptionalFields(t *testing.T) {
 
 // TestReleaseRoutesHideInactiveRelease verifies stored but unactivated releases remain unavailable through release discovery endpoints.
 func TestReleaseRoutesHideInactiveRelease(t *testing.T) {
+	// Store an inactive release alongside the current release but hide it from both descriptor and manifest lookup.
 	manifest := mustTestManifest(t)
 	current := model.Release{SchemaVersion: "1.0.0", ManifestDigest: digest(manifest), ManifestBytes: manifest, ActivationSequence: 1}
 	inactive := model.Release{SchemaVersion: "2.1.0", ManifestDigest: digest(manifest), ManifestBytes: manifest}
@@ -567,22 +718,32 @@ func TestReleaseRoutesHideInactiveRelease(t *testing.T) {
 
 // TestHistoricalManifestReadsRemainIdenticalForConcurrentCallers verifies simultaneous historical reads return identical immutable bytes and validators.
 func TestHistoricalManifestReadsRemainIdenticalForConcurrentCallers(t *testing.T) {
+	// Share immutable canonical bytes across workers and collect mismatches without fatal assertions inside goroutines.
 	manifest := mustTestManifest(t)
-	release := model.Release{SchemaVersion: "1.0.0", ManifestDigest: digest(manifest), ManifestBytes: manifest, ActivationSequence: 1}
-	snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1}, releases: []model.Release{release}}
+	release := model.Release{
+		SchemaVersion:      "1.0.0",
+		ManifestDigest:     digest(manifest),
+		ManifestBytes:      manifest,
+		ActivationSequence: 1,
+	}
+	snapshot := &releaseTestSnapshot{
+		current:  model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1},
+		releases: []model.Release{release},
+	}
 	server := releaseTestServer(snapshot)
 	var group sync.WaitGroup
 	errors := make(chan string, 32)
 	for range 32 {
-		group.Add(1)
-		go func() {
-			defer group.Done()
+		group.Go(func() {
 			response := httptest.NewRecorder()
-			server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/releases/1.0.0/manifest", nil))
+			server.Handler().ServeHTTP(
+				response,
+				httptest.NewRequest(http.MethodGet, "/v1/releases/1.0.0/manifest", nil),
+			)
 			if response.Code != http.StatusOK || response.Header().Get("Manifest-Digest") != release.ManifestDigest || response.Body.String() != string(manifest) {
 				errors <- "manifest response differs"
 			}
-		}()
+		})
 	}
 	group.Wait()
 	close(errors)
@@ -593,10 +754,20 @@ func TestHistoricalManifestReadsRemainIdenticalForConcurrentCallers(t *testing.T
 
 // TestReleaseDescriptorExposesCompleteChangeSummary verifies selected metadata retains the complete authoritative summary and its compatibility classification.
 func TestReleaseDescriptorExposesCompleteChangeSummary(t *testing.T) {
+	// Attach a complete authoritative initial summary and verify individual metadata retains its exact collection structure.
 	manifest := manifestWithInitialChanges(t, mustTestManifest(t))
 	changes := []byte(`{"compatibility":"initial","artifacts":[],"schemaContextBindings":[],"uriCatalog":[],"storageCatalog":[]}`)
-	release := model.Release{SchemaVersion: "1.0.0", ManifestDigest: digest(manifest), ManifestBytes: manifest, Changes: changes, ActivationSequence: 1}
-	snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1}, releases: []model.Release{release}}
+	release := model.Release{
+		SchemaVersion:      "1.0.0",
+		ManifestDigest:     digest(manifest),
+		ManifestBytes:      manifest,
+		Changes:            changes,
+		ActivationSequence: 1,
+	}
+	snapshot := &releaseTestSnapshot{
+		current:  model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1},
+		releases: []model.Release{release},
+	}
 	response := httptest.NewRecorder()
 	releaseTestServer(snapshot).Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/releases/1.0.0", nil))
 	require.Equal(t, http.StatusOK, response.Code)
@@ -606,6 +777,7 @@ func TestReleaseDescriptorExposesCompleteChangeSummary(t *testing.T) {
 
 // serveStatus obtains an in-process GET status for route failure assertions.
 func serveStatus(server *Server, path string) int {
+	// Execute a complete in-process GET while discarding body details irrelevant to the caller's status assertion.
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 	return response.Code
@@ -613,6 +785,7 @@ func serveStatus(server *Server, path string) int {
 
 // releaseTestServer wires controlled release state into a server with test admission and readiness settings.
 func releaseTestServer(snapshot *releaseTestSnapshot) *Server {
+	// Use ample admission capacity so concurrent contract tests measure response behavior rather than overload rejection.
 	cfg := testConfig()
 	cfg.Admission.MaxInFlight = 64
 	return NewWithReleaseService(cfg, &fakeChecker{}, release.New(releaseTestReader{snapshot: snapshot}))
@@ -621,6 +794,7 @@ func releaseTestServer(snapshot *releaseTestSnapshot) *Server {
 // mustTestManifest loads the canonical initial-release fixture and fails the caller if unavailable.
 func mustTestManifest(t *testing.T) []byte {
 	t.Helper()
+	// Load the shared initial manifest and canonicalize its bytes before deriving integrity metadata.
 	value, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "fixtures", "manifest", "valid-initial.json"))
 	require.NoError(t, err)
 	canonical, err := jcs.Transform(value)
@@ -631,12 +805,14 @@ func mustTestManifest(t *testing.T) []byte {
 // versionedManifest creates canonical release bytes with the requested version and predecessor evidence for pagination fixtures.
 func versionedManifest(t *testing.T, input []byte, version, previousDigest string) []byte {
 	t.Helper()
+	// Decode caller-owned bytes and replace version/predecessor coordinates without mutating the original byte slice.
 	var value map[string]any
 	require.NoError(t, json.Unmarshal(input, &value))
 	value["schemaVersion"] = version
 	value["previousRelease"] = map[string]any{"schemaVersion": "1.0.0", "manifestDigest": previousDigest}
 	raw, err := json.Marshal(value)
 	require.NoError(t, err)
+	// Restore canonical encoding after changing the manifest object.
 	canonical, err := jcs.Transform(raw)
 	require.NoError(t, err)
 	return canonical
@@ -645,9 +821,16 @@ func versionedManifest(t *testing.T, input []byte, version, previousDigest strin
 // manifestWithInitialChanges adds a complete initial change summary while preserving canonical manifest encoding.
 func manifestWithInitialChanges(t *testing.T, input []byte) []byte {
 	t.Helper()
+	// Add every initial change family explicitly so the resulting wire summary contains arrays instead of null values.
 	var value map[string]any
 	require.NoError(t, json.Unmarshal(input, &value))
-	value["changes"] = map[string]any{"compatibility": "initial", "artifacts": []any{}, "schemaContextBindings": []any{}, "uriCatalog": []any{}, "storageCatalog": []any{}}
+	value["changes"] = map[string]any{
+		"compatibility":         "initial",
+		"artifacts":             []any{},
+		"schemaContextBindings": []any{},
+		"uriCatalog":            []any{},
+		"storageCatalog":        []any{},
+	}
 	raw, err := json.Marshal(value)
 	require.NoError(t, err)
 	canonical, err := jcs.Transform(raw)
@@ -657,6 +840,7 @@ func manifestWithInitialChanges(t *testing.T, input []byte) []byte {
 
 // digest supplies exact-byte SHA-256 integrity metadata for HTTP fixtures.
 func digest(value []byte) string {
+	// Bind fixture integrity to exact stored bytes using the registry's canonical digest spelling.
 	sum := sha256.Sum256(value)
 	return "sha-256:" + hex.EncodeToString(sum[:])
 }

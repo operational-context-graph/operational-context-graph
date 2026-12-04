@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -26,13 +27,24 @@ import (
 // TestChangesValidatesParametersAndSupportsConditionalResponse checks query validation, response links,
 // and conditional GET and HEAD behavior.
 func TestChangesValidatesParametersAndSupportsConditionalResponse(t *testing.T) {
+	// Build linked release manifests and comparison payload evidence before checking the complete change envelope.
 	first := mustTestManifest(t)
 	second := versionedManifest(t, first, "1.0.1", digest(first))
-	artifacts := map[string]model.Artifact{"rev-device-v1": {Revision: "rev-device-v1", Payload: model.ByteDescriptor{MediaType: "application/schema+json", Bytes: []byte("true")}}}
-	snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.1", ActivationSequence: 2, SnapshotSequence: 2}, artifacts: artifacts, releases: []model.Release{
-		{SchemaVersion: "1.0.1", ManifestDigest: digest(second), ManifestBytes: second, ActivationSequence: 2},
-		{SchemaVersion: "1.0.0", ManifestDigest: digest(first), ManifestBytes: first, ActivationSequence: 1},
-	}}
+	artifacts := map[string]model.Artifact{
+		"rev-device-v1": {
+			Revision: "rev-device-v1",
+			Payload:  model.ByteDescriptor{MediaType: "application/schema+json", Bytes: []byte("true")},
+		},
+	}
+	snapshot := &releaseTestSnapshot{
+		current:   model.CurrentState{SchemaVersion: "1.0.1", ActivationSequence: 2, SnapshotSequence: 2},
+		artifacts: artifacts,
+		releases: []model.Release{
+			{SchemaVersion: "1.0.1", ManifestDigest: digest(second), ManifestBytes: second, ActivationSequence: 2},
+			{SchemaVersion: "1.0.0", ManifestDigest: digest(first), ManifestBytes: first, ActivationSequence: 1},
+		},
+	}
+
 	server := releaseTestServer(snapshot)
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/changes?from=1.0.0&to=1.0.1", nil))
@@ -46,16 +58,20 @@ func TestChangesValidatesParametersAndSupportsConditionalResponse(t *testing.T) 
 	assert.Contains(t, response.Body.String(), `"storageCatalog":`)
 	assert.Contains(t, response.Body.String(), `"from":"/v1/releases/1.0.0"`)
 	assert.Contains(t, response.Body.String(), `"to":"/v1/releases/1.0.1"`)
+
 	var body v1.Changes
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 	assert.Equal(t, "1.0.0", body.FromSchemaVersion)
 	assert.Equal(t, "1.0.1", body.ToSchemaVersion)
+
+	// Revalidate the generated summary and compare HEAD metadata before rejecting malformed endpoint queries.
 	tag := response.Header().Get("ETag")
 	response = httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/changes?from=1.0.0&to=1.0.1", nil)
 	request.Header.Set("If-None-Match", tag)
 	server.Handler().ServeHTTP(response, request)
 	assert.Equal(t, http.StatusNotModified, response.Code)
+
 	response = httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodHead, "/v1/changes?from=1.0.0&to=1.0.1", nil))
 	assert.Equal(t, http.StatusOK, response.Code)
@@ -71,12 +87,16 @@ func TestChangesValidatesParametersAndSupportsConditionalResponse(t *testing.T) 
 // TestChangesMapsReleaseAndStorageFailures checks missing releases, invalid lineage, and storage
 // failures through the comparison route.
 func TestChangesMapsReleaseAndStorageFailures(t *testing.T) {
+	// Start with valid linked endpoints, then isolate missing release, invalid ancestry, corruption, and boundary outage classifications.
 	first := mustTestManifest(t)
 	second := versionedManifest(t, first, "1.0.1", digest(first))
-	snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.1", ActivationSequence: 2, SnapshotSequence: 2}, releases: []model.Release{
-		{SchemaVersion: "1.0.1", ManifestDigest: digest(second), ManifestBytes: second, ActivationSequence: 2},
-		{SchemaVersion: "1.0.0", ManifestDigest: digest(first), ManifestBytes: first, ActivationSequence: 1},
-	}}
+	snapshot := &releaseTestSnapshot{
+		current: model.CurrentState{SchemaVersion: "1.0.1", ActivationSequence: 2, SnapshotSequence: 2},
+		releases: []model.Release{
+			{SchemaVersion: "1.0.1", ManifestDigest: digest(second), ManifestBytes: second, ActivationSequence: 2},
+			{SchemaVersion: "1.0.0", ManifestDigest: digest(first), ManifestBytes: first, ActivationSequence: 1},
+		},
+	}
 	server := releaseTestServer(snapshot)
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/releases/9.0.0", nil))
@@ -92,6 +112,7 @@ func TestChangesMapsReleaseAndStorageFailures(t *testing.T) {
 	assert.Empty(t, response.Body.String())
 	assert.Equal(t, http.StatusBadRequest, serveStatus(server, "/v1/changes?from=1.0.0&to=1.0.0"))
 	assert.Equal(t, http.StatusBadRequest, serveStatus(server, "/v1/changes?from=1.0.1&to=1.0.0"))
+	// An existing but disconnected endpoint pair differs from missing or corrupt lineage evidence.
 	disconnected := false
 	snapshot.ancestor = &disconnected
 	response = httptest.NewRecorder()
@@ -106,6 +127,7 @@ func TestChangesMapsReleaseAndStorageFailures(t *testing.T) {
 	assert.Contains(t, response.Body.String(), `"code":"inconsistent-registry-state"`)
 	snapshot.lineageErr = nil
 
+	// A storage-boundary outage uses availability handling rather than a comparison-specific validation error.
 	server.releases = release.New(releaseTestReader{err: errors.New("database unavailable")})
 	response = httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/changes?from=1.0.0&to=1.0.1", nil))
@@ -116,9 +138,32 @@ func TestChangesMapsReleaseAndStorageFailures(t *testing.T) {
 // TestChangesReadsControlledSnapshotConcurrently checks deterministic response bodies and ETags
 // across concurrent comparisons of a fixed snapshot.
 func TestChangesReadsControlledSnapshotConcurrently(t *testing.T) {
+	// Hold endpoint bytes fixed while independent workers capture complete summary bodies, validators, and statuses.
 	first := mustTestManifest(t)
 	second := versionedManifest(t, first, "1.0.1", digest(first))
-	snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "1.0.1", ActivationSequence: 2, SnapshotSequence: 2}, artifacts: map[string]model.Artifact{"fixture": {Revision: "fixture", Payload: model.ByteDescriptor{MediaType: "application/schema+json", Bytes: []byte("true")}}}, releases: []model.Release{{SchemaVersion: "1.0.1", ManifestDigest: digest(second), ManifestBytes: second, ActivationSequence: 2}, {SchemaVersion: "1.0.0", ManifestDigest: digest(first), ManifestBytes: first, ActivationSequence: 1}}}
+	snapshot := &releaseTestSnapshot{
+		current: model.CurrentState{SchemaVersion: "1.0.1", ActivationSequence: 2, SnapshotSequence: 2},
+		artifacts: map[string]model.Artifact{
+			"fixture": {
+				Revision: "fixture",
+				Payload:  model.ByteDescriptor{MediaType: "application/schema+json", Bytes: []byte("true")},
+			},
+		},
+		releases: []model.Release{
+			{
+				SchemaVersion:      "1.0.1",
+				ManifestDigest:     digest(second),
+				ManifestBytes:      second,
+				ActivationSequence: 2,
+			},
+			{
+				SchemaVersion:      "1.0.0",
+				ManifestDigest:     digest(first),
+				ManifestBytes:      first,
+				ActivationSequence: 1,
+			},
+		},
+	}
 	server := releaseTestServer(snapshot)
 	var group sync.WaitGroup
 	results := make(chan struct {
@@ -126,19 +171,18 @@ func TestChangesReadsControlledSnapshotConcurrently(t *testing.T) {
 		status    int
 	}, 32)
 	for range 32 {
-		group.Add(1)
-		go func() {
-			defer group.Done()
+		group.Go(func() {
 			response := httptest.NewRecorder()
 			server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/changes?from=1.0.0&to=1.0.1", nil))
 			results <- struct {
 				body, tag string
 				status    int
 			}{response.Body.String(), response.Header().Get("ETag"), response.Code}
-		}()
+		})
 	}
 	group.Wait()
 	close(results)
+	// Join all workers before comparing each complete response against the first result.
 	var firstResult struct {
 		body, tag string
 		status    int
@@ -156,50 +200,110 @@ func TestChangesReadsControlledSnapshotConcurrently(t *testing.T) {
 // TestMappingChangesUseConservativeClassifierThroughHTTP distinguishes mappings added for existing
 // sources from mappings added for new sources without executing their programs.
 func TestMappingChangesUseConservativeClassifierThroughHTTP(t *testing.T) {
-	for _, test := range []struct{ name, source, version, impact string }{{"existing source", "device", "2.0.0", "breaking"}, {"new source", "new-source", "1.1.0", "additive"}} {
+	// Contrast mappings added for existing sources with mappings introduced alongside new source identities.
+	for _, test := range []struct{ name, source, version, impact string }{
+		{"existing source", "device", "2.0.0", "breaking"},
+		{"new source", "new-source", "1.1.0", "additive"},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			before := mustTestManifest(t)
+
 			var document map[string]any
 			require.NoError(t, json.Unmarshal(before, &document))
+
 			entries := document["artifacts"].([]any)
 			schema := entries[0].(map[string]any)
 			sourceRevision := schema["artifactRevision"].(string)
 			if test.source != "device" {
-				copy := make(map[string]any)
-				for key, value := range schema {
-					copy[key] = value
-				}
+				schemaCopy := make(map[string]any)
+				maps.Copy(schemaCopy, schema)
 				sourceRevision = "new-source-r1"
-				copy["artifactType"], copy["artifactRevision"], copy["schemaClass"], copy["createdUnderSchemaVersion"] = test.source, sourceRevision, "source-record", test.version
-				copy["canonicalUri"] = "https://registry.example.test/v1/resources/schema/" + test.source + "/" + sourceRevision
+				schemaCopy["artifactType"], schemaCopy["artifactRevision"], schemaCopy["schemaClass"], schemaCopy["createdUnderSchemaVersion"] = test.source, sourceRevision, "source-record", test.version
+				schemaCopy["canonicalUri"] = "https://registry.example.test/v1/resources/schema/" + test.source + "/" + sourceRevision
 				payloadCopy := make(map[string]any)
-				for key, value := range schema["payload"].(map[string]any) {
-					payloadCopy[key] = value
-				}
+				maps.Copy(payloadCopy, schema["payload"].(map[string]any))
 				payloadCopy["bundlePath"] = "schemas/" + test.source + ".json"
-				copy["payload"] = payloadCopy
-				entries = append(entries, copy)
-				document["uriCatalog"] = append(document["uriCatalog"].([]any), map[string]any{"uri": copy["canonicalUri"], "artifactRevision": sourceRevision})
+				schemaCopy["payload"] = payloadCopy
+				entries = append(entries, schemaCopy)
+				document["uriCatalog"] = append(document["uriCatalog"].([]any), map[string]any{"uri": schemaCopy["canonicalUri"], "artifactRevision": sourceRevision})
 			}
-			programs := map[string]any{"condition": map[string]any{"programRef": "opaque.bin", "programDigest": fixtureBytes([]byte("opaque"), "application/octet-stream").Digest}, "transformations": []any{map[string]any{"programRef": "opaque.bin", "programDigest": fixtureBytes([]byte("opaque"), "application/octet-stream").Digest, "cardinality": "many", "targetSchema": map[string]any{"id": "device", "revision": schema["artifactRevision"]}}}}
+			programs := map[string]any{
+				"condition": map[string]any{
+					"programRef":    "opaque.bin",
+					"programDigest": fixtureBytes([]byte("opaque"), "application/octet-stream").Digest,
+				},
+				"transformations": []any{map[string]any{
+					"programRef":    "opaque.bin",
+					"programDigest": fixtureBytes([]byte("opaque"), "application/octet-stream").Digest,
+					"cardinality":   "many",
+					"targetSchema":  map[string]any{"id": "device", "revision": schema["artifactRevision"]},
+				}},
+			}
+
+			// Repeat a shared program binding to prove classification does not depend on executing or duplicating program content.
 			transformations := programs["transformations"].([]any)
 			programs["transformations"] = append(transformations, transformations[0])
-			payload, err := json.Marshal(map[string]any{"$schema": "https://example.test/mapping-1.0.0", "formatVersion": sourcemapping.FormatVersion, "id": "device-mapping", "sourceSchema": map[string]any{"id": test.source, "revision": sourceRevision}, "engine": map[string]any{"language": "opaque", "languageVersion": "1.0.0", "executionProfile": "opaque"}, "programs": programs})
+			payload, err := json.Marshal(map[string]any{
+				"$schema":       "https://example.test/mapping-1.0.0",
+				"formatVersion": sourcemapping.FormatVersion,
+				"id":            "device-mapping",
+				"sourceSchema":  map[string]any{"id": test.source, "revision": sourceRevision},
+				"engine":        map[string]any{"language": "opaque", "languageVersion": "1.0.0", "executionProfile": "opaque"},
+				"programs":      programs,
+			})
 			require.NoError(t, err)
+
 			payloadDescriptor := fixtureBytes(payload, "application/vnd.apeiro.ocg.source-mapping.v1+json")
-			entry := map[string]any{"kind": "source-mapping", "artifactType": "device-mapping", "artifactRevision": "mapping-added", "createdUnderSchemaVersion": test.version, "targetSchemaVersion": test.version, "canonicalUri": "https://registry.example.test/v1/resources/source-mapping/device-mapping/mapping-added", "payload": map[string]any{"mediaType": payloadDescriptor.MediaType, "digest": payloadDescriptor.Digest, "size": payloadDescriptor.Size, "bundlePath": "mapping/descriptor.json"}, "resources": []any{}, "dependencies": []any{}}
+			entry := map[string]any{
+				"kind":                      "source-mapping",
+				"artifactType":              "device-mapping",
+				"artifactRevision":          "mapping-added",
+				"createdUnderSchemaVersion": test.version,
+				"targetSchemaVersion":       test.version,
+				"canonicalUri":              "https://registry.example.test/v1/resources/source-mapping/device-mapping/mapping-added",
+				"payload": map[string]any{
+					"mediaType":  payloadDescriptor.MediaType,
+					"digest":     payloadDescriptor.Digest,
+					"size":       payloadDescriptor.Size,
+					"bundlePath": "mapping/descriptor.json",
+				},
+				"resources":    []any{},
+				"dependencies": []any{},
+			}
+
 			programDescriptor := fixtureBytes([]byte("opaque"), "application/octet-stream")
-			entry["resources"] = []any{map[string]any{"name": "opaque.bin", "role": "program", "mediaType": programDescriptor.MediaType, "digest": programDescriptor.Digest, "size": programDescriptor.Size, "bundlePath": "mapping/opaque.bin"}}
-			dependencies := []any{map[string]any{"kind": "schema", "artifactType": "device", "artifactRevision": schema["artifactRevision"]}}
+			entry["resources"] = []any{map[string]any{
+				"name":       "opaque.bin",
+				"role":       "program",
+				"mediaType":  programDescriptor.MediaType,
+				"digest":     programDescriptor.Digest,
+				"size":       programDescriptor.Size,
+				"bundlePath": "mapping/opaque.bin",
+			}}
+
+			dependencies := []any{map[string]any{
+				"kind":             "schema",
+				"artifactType":     "device",
+				"artifactRevision": schema["artifactRevision"],
+			}}
 			if test.source != "device" {
-				dependencies = append(dependencies, map[string]any{"kind": "schema", "artifactType": test.source, "artifactRevision": sourceRevision})
+				dependencies = append(
+					dependencies,
+					map[string]any{"kind": "schema", "artifactType": test.source, "artifactRevision": sourceRevision},
+				)
 			}
 			entry["dependencies"] = dependencies
+
 			document["artifacts"] = append(entries, entry)
 			document["schemaVersion"] = test.version
 			document["previousRelease"] = map[string]any{"schemaVersion": "1.0.0", "manifestDigest": digest(before)}
 			delete(document, "changes")
-			document["uriCatalog"] = append(document["uriCatalog"].([]any), map[string]any{"uri": entry["canonicalUri"], "artifactRevision": "mapping-added"})
+			document["uriCatalog"] = append(
+				document["uriCatalog"].([]any),
+				map[string]any{"uri": entry["canonicalUri"], "artifactRevision": "mapping-added"},
+			)
+
+			// Add a second mapping sharing the source while retaining its own descriptor identity and canonical URI.
 			var secondPayloadDocument map[string]any
 			require.NoError(t, json.Unmarshal(payload, &secondPayloadDocument))
 			secondPayloadDocument["id"] = "device-mapping-two"
@@ -208,6 +312,7 @@ func TestMappingChangesUseConservativeClassifierThroughHTTP(t *testing.T) {
 			secondDescriptor := fixtureBytes(secondPayload, payloadDescriptor.MediaType)
 			copyBytes, err := json.Marshal(entry)
 			require.NoError(t, err)
+
 			var secondEntry map[string]any
 			require.NoError(t, json.Unmarshal(copyBytes, &secondEntry))
 			secondEntry["artifactType"], secondEntry["artifactRevision"] = "device-mapping-two", "mapping-added-two"
@@ -228,6 +333,8 @@ func TestMappingChangesUseConservativeClassifierThroughHTTP(t *testing.T) {
 			artifacts["mapping-added-two"] = model.Artifact{Payload: secondDescriptor}
 			snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: test.version, ActivationSequence: 2, SnapshotSequence: 2}, releases: []model.Release{{SchemaVersion: "1.0.0", ManifestBytes: before, ActivationSequence: 1}, {SchemaVersion: test.version, ManifestBytes: after, ActivationSequence: 2}}, artifacts: artifacts}
 			server := releaseTestServer(snapshot)
+
+			// Verify conservative impact and both mapping changes through the full HTTP service path.
 			path := "/v1/changes?from=1.0.0&to=" + test.version
 			response := serveArtifactRequest(server, http.MethodGet, path)
 			body := mappingJSON(t, response)
@@ -250,11 +357,11 @@ func TestMappingChangesUseConservativeClassifierThroughHTTP(t *testing.T) {
 			head := serveArtifactRequest(server, http.MethodHead, path)
 			require.Equal(t, http.StatusOK, head.Code)
 			require.Empty(t, head.Body.String())
+			// Confirm immutable comparison evidence supports simultaneous callers after conditional and HEAD checks.
 			var group sync.WaitGroup
 			results := make(chan int, 8)
 			for range 8 {
-				group.Add(1)
-				go func() { defer group.Done(); results <- serveArtifactRequest(server, http.MethodGet, path).Code }()
+				group.Go(func() { results <- serveArtifactRequest(server, http.MethodGet, path).Code })
 			}
 			group.Wait()
 			close(results)
@@ -268,6 +375,7 @@ func TestMappingChangesUseConservativeClassifierThroughHTTP(t *testing.T) {
 // comparisonDocument decodes fixture bytes into an editable JSON object or fails the test.
 func comparisonDocument(t *testing.T, data []byte) map[string]any {
 	t.Helper()
+	// Decode into caller-owned editable containers and attribute malformed fixture failures to the test.
 	var value map[string]any
 	require.NoError(t, json.Unmarshal(data, &value))
 	return value
@@ -276,6 +384,7 @@ func comparisonDocument(t *testing.T, data []byte) map[string]any {
 // comparisonBytes canonicalizes a fixture manifest or fails the test on structural errors.
 func comparisonBytes(t *testing.T, document map[string]any) []byte {
 	t.Helper()
+	// Serialize edits and restore manifest canonicalization before using bytes as authoritative comparison evidence.
 	data, err := json.Marshal(document)
 	require.NoError(t, err)
 	data, err = manifest.Canonicalize(data)
@@ -285,16 +394,37 @@ func comparisonBytes(t *testing.T, document map[string]any) []byte {
 
 // comparisonPayload updates a payload descriptor and returns its byte-backed storage record.
 func comparisonPayload(entry map[string]any, payload []byte, media string) model.Artifact {
+	// Synchronize manifest-declared payload integrity with the exact bytes returned by the storage fixture.
 	bytes := fixtureBytes(payload, media)
-	entry["payload"] = map[string]any{"mediaType": media, "digest": bytes.Digest, "size": bytes.Size, "bundlePath": "artifacts/" + entry["artifactType"].(string) + ".json"}
+	entry["payload"] = map[string]any{
+		"mediaType":  media,
+		"digest":     bytes.Digest,
+		"size":       bytes.Size,
+		"bundlePath": "artifacts/" + entry["artifactType"].(string) + ".json",
+	}
 	return model.Artifact{Payload: bytes}
 }
 
 // comparisonServer builds a read-only server over fixed 1.0.0 and 2.0.0 release snapshots.
 func comparisonServer(t *testing.T, before, after []byte, artifacts map[string]model.Artifact) *Server {
 	t.Helper()
-	snapshot := &releaseTestSnapshot{current: model.CurrentState{SchemaVersion: "2.0.0", ActivationSequence: 2, SnapshotSequence: 2}, artifacts: artifacts,
-		releases: []model.Release{{SchemaVersion: "1.0.0", ManifestBytes: before, ActivationSequence: 1}, {SchemaVersion: "2.0.0", ManifestBytes: after, ActivationSequence: 2}}}
+	// Expose fixed comparison endpoints with a newer current pointer and explicitly supplied supporting payloads.
+	snapshot := &releaseTestSnapshot{
+		current:   model.CurrentState{SchemaVersion: "2.0.0", ActivationSequence: 2, SnapshotSequence: 2},
+		artifacts: artifacts,
+		releases: []model.Release{
+			{
+				SchemaVersion:      "1.0.0",
+				ManifestBytes:      before,
+				ActivationSequence: 1,
+			},
+			{
+				SchemaVersion:      "2.0.0",
+				ManifestBytes:      after,
+				ActivationSequence: 2,
+			},
+		},
+	}
 	return releaseTestServer(snapshot)
 }
 
@@ -302,6 +432,8 @@ func comparisonServer(t *testing.T, before, after []byte, artifacts map[string]m
 // the decoded change summary.
 func assertComparisonResponses(t *testing.T, server *Server) v1.Changes {
 	t.Helper()
+
+	// Capture and decode one complete successful summary as the baseline for all response-mode comparisons.
 	const path = "/v1/changes?from=1.0.0&to=2.0.0"
 	get := serveArtifactRequest(server, http.MethodGet, path)
 	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
@@ -309,6 +441,8 @@ func assertComparisonResponses(t *testing.T, server *Server) v1.Changes {
 	require.NoError(t, json.Unmarshal(get.Body.Bytes(), &value))
 	require.Equal(t, "1.0.0", value.FromSchemaVersion)
 	require.Equal(t, "2.0.0", value.ToSchemaVersion)
+
+	// Both safe methods revalidate against the same entity tag without returning a summary body.
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		request := httptest.NewRequest(method, path, nil)
 		request.Header.Set("If-None-Match", get.Header().Get("ETag"))
@@ -322,6 +456,8 @@ func assertComparisonResponses(t *testing.T, server *Server) v1.Changes {
 	require.Equal(t, http.StatusOK, head.Code)
 	require.Equal(t, get.Header().Get("ETag"), head.Header().Get("ETag"))
 	require.Empty(t, head.Body.String())
+
+	// Compare concurrent nonconditional bodies to the baseline before returning its decoded domain assertions.
 	var group sync.WaitGroup
 	for range 8 {
 		group.Go(func() {
@@ -337,6 +473,7 @@ func assertComparisonResponses(t *testing.T, server *Server) v1.Changes {
 // TestChangesSchemaClassification checks schema impacts through HTTP while preserving breaking
 // overall impact from canonical URI removal.
 func TestChangesSchemaClassification(t *testing.T) {
+	// Load shared schema-change vectors, then embed each before/after pair into valid release evidence.
 	var vectors struct {
 		Cases []struct {
 			ID            string
@@ -358,6 +495,8 @@ func TestChangesSchemaClassification(t *testing.T) {
 			fresh := comparisonPayload(entry, vector.After, artifact.SchemaMediaType)
 			doc["uriCatalog"] = []any{map[string]any{"uri": entry["canonicalUri"], "artifactRevision": "rev-2"}}
 			after := comparisonBytes(t, doc)
+
+			// Separate the schema's expected impact from the complete release's independently breaking URI removal.
 			value := assertComparisonResponses(t, comparisonServer(t, before, after, map[string]model.Artifact{"rev-1": old, "rev-2": fresh}))
 			require.Len(t, value.Artifacts, 1)
 			require.Equal(t, vector.Impact, value.Artifacts[0].Impact)
@@ -370,6 +509,7 @@ func TestChangesSchemaClassification(t *testing.T) {
 // TestChangesURIResourcesAndStorage checks same-revision retargeting and breaking additions to
 // existing storage destinations.
 func TestChangesURIResourcesAndStorage(t *testing.T) {
+	// Isolate same-revision resource retargeting from additions to an existing schema's logical store set.
 	for _, resourceUpdate := range []bool{false, true} {
 		doc := comparisonDocument(t, mustTestManifest(t))
 		entry := doc["artifacts"].([]any)[0].(map[string]any)
@@ -377,10 +517,27 @@ func TestChangesURIResourcesAndStorage(t *testing.T) {
 			resources := []any{}
 			for _, name := range []string{"a.txt", "b.txt"} {
 				d := fixtureBytes([]byte(name), "text/plain")
-				resources = append(resources, map[string]any{"name": name, "role": "metadata", "mediaType": d.MediaType, "size": d.Size, "digest": d.Digest, "bundlePath": "resources/" + name})
+				resources = append(
+					resources,
+					map[string]any{
+						"name":       name,
+						"role":       "metadata",
+						"mediaType":  d.MediaType,
+						"size":       d.Size,
+						"digest":     d.Digest,
+						"bundlePath": "resources/" + name,
+					},
+				)
 			}
 			entry["resources"] = resources
-			doc["uriCatalog"] = append(doc["uriCatalog"].([]any), map[string]any{"uri": "https://example.test/alias", "artifactRevision": "rev-1", "resource": "a.txt"})
+			doc["uriCatalog"] = append(
+				doc["uriCatalog"].([]any),
+				map[string]any{
+					"uri":              "https://example.test/alias",
+					"artifactRevision": "rev-1",
+					"resource":         "a.txt",
+				},
+			)
 		}
 		sortComparisonCatalog(doc)
 		before := comparisonBytes(t, doc)
@@ -390,8 +547,18 @@ func TestChangesURIResourcesAndStorage(t *testing.T) {
 		} else {
 			doc["storageCatalog"].([]any)[0].(map[string]any)["stores"] = []any{"data-center-inventory", "telemetry-store"}
 		}
+
+		// Verify breaking classification while retaining exact before/after resource names for same-revision changes.
 		after := comparisonBytes(t, doc)
-		value := assertComparisonResponses(t, comparisonServer(t, before, after, map[string]model.Artifact{"rev-1": {Payload: fixtureBytes([]byte("true"), artifact.SchemaMediaType)}}))
+		value := assertComparisonResponses(
+			t,
+			comparisonServer(
+				t,
+				before,
+				after,
+				map[string]model.Artifact{"rev-1": {Payload: fixtureBytes([]byte("true"), artifact.SchemaMediaType)}},
+			),
+		)
 		require.Equal(t, manifest.CompatibilityBreaking, value.Compatibility)
 		if resourceUpdate {
 			require.Len(t, value.URICatalog, 1)
@@ -406,6 +573,7 @@ func TestChangesURIResourcesAndStorage(t *testing.T) {
 
 // sortComparisonCatalog orders comparison fixtures' ASCII URI keys before canonicalization.
 func sortComparisonCatalog(document map[string]any) {
+	// Restore manifest URI ordering after fixture edits without normalizing the URI keys themselves.
 	entries := document["uriCatalog"].([]any)
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].(map[string]any)["uri"].(string) < entries[j].(map[string]any)["uri"].(string)
@@ -415,33 +583,76 @@ func sortComparisonCatalog(document map[string]any) {
 // TestChangesMappingMetadataAndBehavior distinguishes serialization edits from condition changes
 // without executing programs.
 func TestChangesMappingMetadataAndBehavior(t *testing.T) {
+	// Build one valid opaque mapping before contrasting serialization-only edits with an added execution condition.
 	for _, behavior := range []bool{false, true} {
 		doc := comparisonDocument(t, mustTestManifest(t))
 		program := fixtureBytes([]byte("opaque"), "application/octet-stream")
 		programRef := map[string]any{"programRef": "opaque.bin", "programDigest": program.Digest}
 		descriptor := map[string]any{
-			"$schema": "https://example.test/mapping-1.0.0", "formatVersion": sourcemapping.FormatVersion, "id": "mapping",
-			"sourceSchema": map[string]any{"id": "device", "revision": "rev-1"},
-			"engine":       map[string]any{"language": "opaque", "languageVersion": "1.0.0", "executionProfile": "opaque"},
-			"programs":     map[string]any{"transformations": []any{map[string]any{"programRef": "opaque.bin", "programDigest": program.Digest, "cardinality": "one", "targetSchema": map[string]any{"id": "device", "revision": "rev-1"}}}},
+			"$schema":       "https://example.test/mapping-1.0.0",
+			"formatVersion": sourcemapping.FormatVersion,
+			"id":            "mapping",
+			"sourceSchema": map[string]any{
+				"id":       "device",
+				"revision": "rev-1",
+			},
+			"engine": map[string]any{
+				"language":         "opaque",
+				"languageVersion":  "1.0.0",
+				"executionProfile": "opaque",
+			},
+			"programs": map[string]any{
+				"transformations": []any{
+					map[string]any{
+						"programRef":    "opaque.bin",
+						"programDigest": program.Digest,
+						"cardinality":   "one",
+						"targetSchema":  map[string]any{"id": "device", "revision": "rev-1"},
+					},
+				},
+			},
 		}
 		payload, err := json.Marshal(descriptor)
 		require.NoError(t, err)
+
 		entry := map[string]any{
-			"kind": "source-mapping", "artifactType": "mapping", "artifactRevision": "mapping-r1", "createdUnderSchemaVersion": "1.0.0", "targetSchemaVersion": "1.0.0",
-			"canonicalUri": "https://registry.example.test/v1/resources/source-mapping/mapping/mapping-r1",
-			"resources":    []any{map[string]any{"name": "opaque.bin", "role": "program", "mediaType": program.MediaType, "digest": program.Digest, "size": program.Size, "bundlePath": "programs/opaque.bin"}},
-			"dependencies": []any{map[string]any{"kind": "schema", "artifactType": "device", "artifactRevision": "rev-1"}},
+			"kind":                      "source-mapping",
+			"artifactType":              "mapping",
+			"artifactRevision":          "mapping-r1",
+			"createdUnderSchemaVersion": "1.0.0",
+			"targetSchemaVersion":       "1.0.0",
+			"canonicalUri":              "https://registry.example.test/v1/resources/source-mapping/mapping/mapping-r1",
+			"resources": []any{
+				map[string]any{
+					"name":       "opaque.bin",
+					"role":       "program",
+					"mediaType":  program.MediaType,
+					"digest":     program.Digest,
+					"size":       program.Size,
+					"bundlePath": "programs/opaque.bin",
+				},
+			},
+			"dependencies": []any{
+				map[string]any{
+					"kind":             "schema",
+					"artifactType":     "device",
+					"artifactRevision": "rev-1",
+				},
+			},
 		}
 		old := comparisonPayload(entry, payload, "application/vnd.apeiro.ocg.source-mapping.v1+json")
 		doc["artifacts"] = append(doc["artifacts"].([]any), entry)
-		doc["uriCatalog"] = append(doc["uriCatalog"].([]any), map[string]any{"uri": entry["canonicalUri"], "artifactRevision": "mapping-r1"})
+		doc["uriCatalog"] = append(
+			doc["uriCatalog"].([]any),
+			map[string]any{"uri": entry["canonicalUri"], "artifactRevision": "mapping-r1"},
+		)
 		sortComparisonCatalog(doc)
 		before := comparisonBytes(t, doc)
 		doc = comparisonDocument(t, versionedManifest(t, before, "2.0.0", digest(before)))
 		entry = doc["artifacts"].([]any)[1].(map[string]any)
 		entry["artifactRevision"], entry["createdUnderSchemaVersion"] = "mapping-r2", "2.0.0"
 		entry["canonicalUri"] = "https://registry.example.test/v1/resources/source-mapping/mapping/mapping-r2"
+		// Whitespace changes preserve behavior; a condition binding requires a conservative breaking impact.
 		freshPayload := append([]byte(" \n"), payload...)
 		want := manifest.ImpactOperational
 		if behavior {
@@ -471,6 +682,7 @@ func TestChangesMappingMetadataAndBehavior(t *testing.T) {
 // TestChangesAliasRequiresCompleteProof checks alias safety independently of target identity.
 // Existing identifiers and unavailable supporting bytes prevent additive classification.
 func TestChangesAliasRequiresCompleteProof(t *testing.T) {
+	// Cross existing/new alias targets with unused, already-used, and unavailable-support identifier evidence.
 	for _, target := range []string{"existing artifact", "new artifact"} {
 		for _, proof := range []struct {
 			name, payload string
@@ -488,7 +700,12 @@ func TestChangesAliasRequiresCompleteProof(t *testing.T) {
 				if proof.missing {
 					resource := fixtureBytes([]byte(`{"const":"https://example.test/alias"}`), "application/json")
 					entry["resources"] = []any{map[string]any{
-						"name": "support.json", "role": "support", "mediaType": resource.MediaType, "digest": resource.Digest, "size": resource.Size, "bundlePath": "support/schema.json",
+						"name":       "support.json",
+						"role":       "support",
+						"mediaType":  resource.MediaType,
+						"digest":     resource.Digest,
+						"size":       resource.Size,
+						"bundlePath": "support/schema.json",
 					}}
 				}
 				before := comparisonBytes(t, doc)
@@ -498,9 +715,14 @@ func TestChangesAliasRequiresCompleteProof(t *testing.T) {
 				if target == "new artifact" {
 					revision = "location-r1"
 					fresh := map[string]any{
-						"kind": "schema", "artifactType": "location", "artifactRevision": revision, "createdUnderSchemaVersion": "2.0.0",
-						"schemaClass": "source-record", "canonicalUri": "https://registry.example.test/v1/resources/schema/location/" + revision,
-						"resources": []any{}, "dependencies": []any{},
+						"kind":                      "schema",
+						"artifactType":              "location",
+						"artifactRevision":          revision,
+						"createdUnderSchemaVersion": "2.0.0",
+						"schemaClass":               "source-record",
+						"canonicalUri":              "https://registry.example.test/v1/resources/schema/location/" + revision,
+						"resources":                 []any{},
+						"dependencies":              []any{},
 					}
 					artifacts[revision] = comparisonPayload(fresh, []byte("true"), artifact.SchemaMediaType)
 					doc["artifacts"] = append(doc["artifacts"].([]any), fresh)
@@ -509,6 +731,7 @@ func TestChangesAliasRequiresCompleteProof(t *testing.T) {
 				doc["uriCatalog"] = append(doc["uriCatalog"].([]any), map[string]any{"uri": "https://example.test/alias", "artifactRevision": revision})
 				sortComparisonCatalog(doc)
 				after := comparisonBytes(t, doc)
+				// Alias safety depends on complete usage proof, not merely whether its target artifact is new.
 				value := assertComparisonResponses(t, comparisonServer(t, before, after, artifacts))
 				require.NotEmpty(t, value.URICatalog)
 				require.Equal(t, "https://example.test/alias", value.URICatalog[0].URI)

@@ -117,27 +117,32 @@ type ErrorMetadata struct {
 // WriteError emits a protocol-safe application error. Unknown codes retain a
 // compatible envelope and map to an internal error without exposing causes.
 func WriteError(writer http.ResponseWriter, code ErrorCode, target string, details []ErrorDetail, retryAfter time.Duration) {
+	// Errors before snapshot resolution carry no schema-version metadata.
 	WriteErrorWithMetadata(writer, code, target, details, retryAfter, ErrorMetadata{})
 }
 
 // WriteErrorWithMetadata emits an error without losing a safely resolved read
 // snapshot. It does not accept arbitrary headers or untrusted values.
 func WriteErrorWithMetadata(writer http.ResponseWriter, code ErrorCode, target string, details []ErrorDetail, retryAfter time.Duration, metadata ErrorMetadata) {
+	// Preserve proven snapshot coordinates while requesting the standard JSON error body.
 	writeError(writer, code, target, details, retryAfter, metadata, true)
 }
 
 // writeHeadError emits the same error status and snapshot headers as GET without a JSON body.
 func writeHeadError(writer http.ResponseWriter, code ErrorCode, target string, details []ErrorDetail, retryAfter time.Duration, metadata ErrorMetadata) {
+	// Share status and header construction with GET while suppressing error-body serialization.
 	writeError(writer, code, target, details, retryAfter, metadata, false)
 }
 
 // writeError writes cataloged error metadata and optional content, mapping unknown codes to InternalError.
 func writeError(writer http.ResponseWriter, code ErrorCode, target string, details []ErrorDetail, retryAfter time.Duration, metadata ErrorMetadata, includeBody bool) {
+	// Normalize unknown codes before choosing the public status and message.
 	definition, ok := errorDefinitionFor(code)
 	if !ok {
 		code = InternalError
 		definition, _ = errorDefinitionFor(InternalError)
 	}
+	// Require error revalidation without inventing snapshot coordinates that the caller did not resolve.
 	writer.Header().Set("Content-Type", "application/json")
 	writer.Header().Set("Cache-Control", "no-cache")
 	if metadata.SchemaVersion != "" {
@@ -150,6 +155,7 @@ func writeError(writer http.ResponseWriter, code ErrorCode, target string, detai
 		// Retry advice applies only to capacity and availability failures, with a minimum one-second interval.
 		writer.Header().Set("Retry-After", strconv.Itoa(max(1, int(retryAfter.Round(time.Second)/time.Second))))
 	}
+	// Commit the cataloged status once, then optionally serialize the protocol envelope.
 	writer.WriteHeader(definition.status)
 	if includeBody {
 		_ = json.NewEncoder(writer).Encode(errorEnvelope{Error: apiError{Code: code, Message: definition.message, Target: target, Details: details}})

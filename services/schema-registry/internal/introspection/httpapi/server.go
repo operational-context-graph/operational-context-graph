@@ -41,16 +41,19 @@ type Server struct {
 // New creates a server. The server closes its readiness checker when Run
 // returns or cannot start its listener.
 func New(cfg introspection.Config, checker postgres.ReadinessChecker) *Server {
+	// Reuse the common lifecycle constructor without installing registry-dependent discovery services.
 	return NewWithReleaseService(cfg, checker, nil)
 }
 
 // NewWithReleaseService creates a server with the release-discovery routes.
 func NewWithReleaseService(cfg introspection.Config, checker postgres.ReadinessChecker, releases *release.Service) *Server {
+	// Enable release discovery while leaving specialized artifact routes absent.
 	return NewWithServices(cfg, checker, releases, nil)
 }
 
 // NewWithServices creates a server with read-only API services.
 func NewWithServices(cfg introspection.Config, checker postgres.ReadinessChecker, releases *release.Service, artifacts *artifact.Service) *Server {
+	// Allocate server-owned admission capacity and optional stateless pagination support.
 	gin.SetMode(gin.ReleaseMode)
 	server := &Server{
 		cfg: cfg, checker: checker, releases: releases, artifacts: artifacts, admission: make(chan struct{}, cfg.Admission.MaxInFlight),
@@ -60,6 +63,7 @@ func NewWithServices(cfg introspection.Config, checker postgres.ReadinessChecker
 		server.cursors = pagination.New()
 	}
 
+	// Keep liveness and readiness outside API admission so saturation does not block health probes.
 	engine := gin.New()
 	engine.Use(gin.Recovery())
 	engine.GET("/healthz", server.healthz)
@@ -67,6 +71,7 @@ func NewWithServices(cfg introspection.Config, checker postgres.ReadinessChecker
 	engine.GET("/readyz", server.readyz)
 	engine.HEAD("/readyz", server.readyz)
 
+	// Apply admission before metadata validation, then install only routes backed by configured services.
 	api := engine.Group("/v1")
 	api.Use(server.admit, server.validateRequest)
 	server.api = api
@@ -75,6 +80,8 @@ func NewWithServices(cfg introspection.Config, checker postgres.ReadinessChecker
 	server.registerSchemaRoutes()
 
 	server.engine = engine
+
+	// Bind the shared engine to bounded transport settings; listener ownership begins when serving starts.
 	server.http = &http.Server{
 		Addr: net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port)), Handler: engine,
 		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout, ReadTimeout: cfg.Server.ReadTimeout,
@@ -88,15 +95,20 @@ func NewWithServices(cfg introspection.Config, checker postgres.ReadinessChecker
 }
 
 // Handler exposes the server for in-process tests.
-func (s *Server) Handler() http.Handler { return s.engine }
+func (s *Server) Handler() http.Handler {
+	// Expose the configured middleware and routes without allocating a network listener.
+	return s.engine
+}
 
 // Drain stops readiness before refusing new API admission.
 func (s *Server) Drain() {
+	// Publish draining atomically so concurrent readiness probes and API admission observe the same state.
 	s.draining.Store(true)
 }
 
 // Run starts serving and handles cancellation with bounded shutdown.
 func (s *Server) Run(ctx context.Context) error {
+	// Acquire the listener before serving and release checker ownership even when binding fails.
 	listener, err := net.Listen("tcp", s.http.Addr)
 	if err != nil {
 		s.close()
@@ -120,6 +132,8 @@ func (s *Server) RunListener(ctx context.Context, listener net.Listener) error {
 		return errors.New("server cannot be started more than once")
 	}
 	defer cancelRequests()
+
+	// Buffer the serving result so cancellation can complete shutdown without blocking the serving goroutine.
 	errCh := make(chan error, 1)
 	go func() { errCh <- s.http.Serve(listener) }()
 	select {
@@ -133,6 +147,7 @@ func (s *Server) RunListener(ctx context.Context, listener net.Listener) error {
 		// Flip readiness before admission closes so an orchestrator stops routing.
 		s.http.SetKeepAlivesEnabled(false)
 		cancelRequests()
+		// Use an independent shutdown budget after canceling request work; force-close transports if graceful cleanup expires.
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), s.cfg.Server.ShutdownTimeout)
 		err := s.http.Shutdown(shutdownCtx)
 		cancel()
@@ -149,20 +164,24 @@ func (s *Server) RunListener(ctx context.Context, listener net.Listener) error {
 
 // close releases the readiness checker exactly once across startup failure and shutdown paths.
 func (s *Server) close() {
+	// Startup failure, serving exit, and shutdown may converge here; close the checker only once.
 	s.closeOnce.Do(s.checker.Close)
 }
 
 // healthz reports process liveness without acquiring database capacity.
 func (s *Server) healthz(c *gin.Context) {
+	// Report process liveness independently of registry contents, database access, or drain state.
 	c.Status(http.StatusOK)
 }
 
 // readyz reports unavailable while draining or when a bounded database probe fails.
 func (s *Server) readyz(c *gin.Context) {
+	// Fail draining probes immediately without using database capacity.
 	if s.draining.Load() {
 		c.Status(http.StatusServiceUnavailable)
 		return
 	}
+	// Bound the database readiness probe by both request cancellation and the configured query timeout.
 	ctx, cancel := context.WithTimeout(c.Request.Context(), s.cfg.Database.QueryTimeout)
 	defer cancel()
 	if err := s.checker.Ready(ctx); err != nil {
@@ -174,11 +193,13 @@ func (s *Server) readyz(c *gin.Context) {
 
 // admit rejects draining or saturated API requests without queuing for database capacity.
 func (s *Server) admit(c *gin.Context) {
+	// Reject draining requests before attempting the nonblocking capacity reservation.
 	if s.draining.Load() {
 		WriteError(c.Writer, RegistryUnavailable, "", nil, s.cfg.Admission.RetryInterval)
 		c.Abort()
 		return
 	}
+	// Never queue excess API requests; saturation produces immediate retryable backpressure.
 	select {
 	case s.admission <- struct{}{}:
 		// Retain the slot through response writing, and release it even when downstream handling aborts.
@@ -192,6 +213,7 @@ func (s *Server) admit(c *gin.Context) {
 
 // validateRequest rejects unsupported request metadata before any registry-dependent handler runs.
 func (s *Server) validateRequest(c *gin.Context) {
+	// Abort unsupported transport metadata before any route-specific registry lookup can run.
 	if err := ValidateRequestMetadata(c.Request); err != nil {
 		WriteError(c.Writer, InvalidRequest, "", nil, 0)
 		c.Abort()

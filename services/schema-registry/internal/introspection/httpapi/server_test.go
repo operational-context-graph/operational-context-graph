@@ -34,6 +34,7 @@ type blockingChecker struct{ fakeChecker }
 
 // Ready records the probe and waits for cancellation instead of using a database.
 func (b *blockingChecker) Ready(ctx context.Context) error {
+	// Publish probe entry under the shared lock, then block without holding it until the query budget expires.
 	b.mu.Lock()
 	b.calls++
 	b.mu.Unlock()
@@ -43,6 +44,7 @@ func (b *blockingChecker) Ready(ctx context.Context) error {
 
 // Ready counts calls and returns the configured availability result under synchronization.
 func (f *fakeChecker) Ready(context.Context) error {
+	// Protect both the call count and injected readiness result against simultaneous health probes.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -51,6 +53,7 @@ func (f *fakeChecker) Ready(context.Context) error {
 
 // readyCalls reads the probe count safely while server goroutines run.
 func (f *fakeChecker) readyCalls() int {
+	// Synchronize observations with in-flight probe increments rather than reading shared counters directly.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls
@@ -58,6 +61,7 @@ func (f *fakeChecker) readyCalls() int {
 
 // Close records readiness-checker cleanup for startup and shutdown assertions.
 func (f *fakeChecker) Close() {
+	// Record closure under the same lock used by concurrent lifecycle assertions.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.closed = true
@@ -65,6 +69,7 @@ func (f *fakeChecker) Close() {
 
 // isClosed reports synchronized closure evidence without racing lifecycle cleanup.
 func (f *fakeChecker) isClosed() bool {
+	// Read closure evidence safely while shutdown may still be releasing server-owned resources.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.closed
@@ -72,6 +77,7 @@ func (f *fakeChecker) isClosed() bool {
 
 // setError changes the controlled readiness result safely between requests.
 func (f *fakeChecker) setError(err error) {
+	// Permit availability changes between requests without racing concurrent readiness reads.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.err = err
@@ -79,6 +85,7 @@ func (f *fakeChecker) setError(err error) {
 
 // TestProbesSupportGetAndHead verifies healthy liveness and readiness return bodyless success for both read methods.
 func TestProbesSupportGetAndHead(t *testing.T) {
+	// Exercise every probe/method pair without a release service or database-backed fixture.
 	checker := &fakeChecker{}
 	server := New(testConfig(), checker)
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
@@ -94,6 +101,7 @@ func TestProbesSupportGetAndHead(t *testing.T) {
 
 // TestServerBoundsHeaderBlockBeforeGin verifies net/http rejects oversized wire headers before the request reaches Gin or readiness checks.
 func TestServerBoundsHeaderBlockBeforeGin(t *testing.T) {
+	// Replace routing with a call sentinel so wire-level rejection can prove no application handler ran.
 	server := New(testConfig(), &fakeChecker{})
 	assert.Equal(t, maxRequestTargetBytes+maxHeaderBytes, server.http.MaxHeaderBytes)
 	handlerCalls := make(chan struct{}, 1)
@@ -108,6 +116,7 @@ func TestServerBoundsHeaderBlockBeforeGin(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- server.RunListener(ctx, listener) }()
 
+	// Send an oversized raw header block through the real transport rather than bypassing net/http parsing.
 	connection, err := net.Dial("tcp", listener.Addr().String())
 	require.NoError(t, err)
 	defer func() { _ = connection.Close() }()
@@ -125,6 +134,7 @@ func TestServerBoundsHeaderBlockBeforeGin(t *testing.T) {
 
 // TestReadinessFailsWhenDrainingOrUnavailable verifies draining state and database probe failures return unavailable readiness.
 func TestReadinessFailsWhenDrainingOrUnavailable(t *testing.T) {
+	// Contrast database unavailability with drain state after restoring the checker to healthy operation.
 	checker := &fakeChecker{err: errors.New("unavailable")}
 	server := New(testConfig(), checker)
 	response := httptest.NewRecorder()
@@ -140,6 +150,7 @@ func TestReadinessFailsWhenDrainingOrUnavailable(t *testing.T) {
 
 // TestReadinessFailsWhenQueryTimesOut verifies a blocked readiness query respects its deadline and returns unavailable rather than hanging.
 func TestReadinessFailsWhenQueryTimesOut(t *testing.T) {
+	// Use a cancellation-aware blocked probe and a short query budget without requiring external database failure.
 	cfg := testConfig()
 	cfg.Database.QueryTimeout = 20 * time.Millisecond
 	checker := &blockingChecker{}
@@ -154,6 +165,7 @@ func TestReadinessFailsWhenQueryTimesOut(t *testing.T) {
 
 // TestAdmissionRejectsWhenCapacityIsExhausted verifies saturated admission rejects immediately with retry advice instead of queuing work.
 func TestAdmissionRejectsWhenCapacityIsExhausted(t *testing.T) {
+	// Occupy the sole API slot before sending a request whose handler would represent pool acquisition.
 	cfg := testConfig()
 	cfg.Admission.MaxInFlight = 1
 	checker := &fakeChecker{}
@@ -167,6 +179,7 @@ func TestAdmissionRejectsWhenCapacityIsExhausted(t *testing.T) {
 	defer func() { <-server.admission }()
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/pool", nil))
+	// Saturation must return retryable, versionless backpressure without calling the endpoint or readiness checker.
 	assert.Equal(t, http.StatusTooManyRequests, response.Code)
 	assert.Equal(t, "no-cache", response.Header().Get("Cache-Control"))
 	assert.Equal(t, "1", response.Header().Get("Retry-After"))
@@ -179,6 +192,7 @@ func TestAdmissionRejectsWhenCapacityIsExhausted(t *testing.T) {
 
 // TestCapacityOneCompletesAndReleasesAdmission verifies a single permitted request completes and returns its slot for subsequent traffic.
 func TestCapacityOneCompletesAndReleasesAdmission(t *testing.T) {
+	// Run sequential requests through one slot to detect leaked capacity after a successful handler returns.
 	server := New(testConfig(), &fakeChecker{})
 	calls := 0
 	server.api.GET("/work", func(c *gin.Context) {
@@ -196,6 +210,7 @@ func TestCapacityOneCompletesAndReleasesAdmission(t *testing.T) {
 
 // TestAPIMiddlewareRejectsInvalidRequestBeforeHandler verifies unsupported metadata aborts processing before the endpoint handler runs.
 func TestAPIMiddlewareRejectsInvalidRequestBeforeHandler(t *testing.T) {
+	// Install a handler sentinel and submit unsupported request coding through the real middleware chain.
 	server := New(testConfig(), &fakeChecker{})
 	handlerCalls := 0
 	server.api.GET("/validated", func(c *gin.Context) {
@@ -214,6 +229,7 @@ func TestAPIMiddlewareRejectsInvalidRequestBeforeHandler(t *testing.T) {
 
 // TestCancellationReleasesAdmissionSlot verifies canceled downstream work does not leak bounded API capacity.
 func TestCancellationReleasesAdmissionSlot(t *testing.T) {
+	// Wait for downstream work to begin before canceling its request context and checking deferred slot cleanup.
 	server := New(testConfig(), &fakeChecker{})
 	started := make(chan struct{})
 	server.api.GET("/wait", func(c *gin.Context) {
@@ -228,6 +244,7 @@ func TestCancellationReleasesAdmissionSlot(t *testing.T) {
 		server.Handler().ServeHTTP(httptest.NewRecorder(), request)
 		close(done)
 	}()
+	// Channel synchronization proves cancellation occurs during admitted handling rather than before the request starts.
 	<-started
 	cancel()
 	select {
@@ -240,6 +257,7 @@ func TestCancellationReleasesAdmissionSlot(t *testing.T) {
 
 // TestReadinessRetainsCapacityWhenAPISlotsAreSaturated verifies operational probes bypass saturated API admission and still reach the readiness checker.
 func TestReadinessRetainsCapacityWhenAPISlotsAreSaturated(t *testing.T) {
+	// Fill API admission while concurrent operational probes continue directly to the checker.
 	checker := &fakeChecker{}
 	server := New(testConfig(), checker)
 	server.admission <- struct{}{}
@@ -263,6 +281,7 @@ func TestReadinessRetainsCapacityWhenAPISlotsAreSaturated(t *testing.T) {
 
 // TestRunClosesPoolOnCancellation verifies server cancellation completes shutdown and closes its owned readiness checker.
 func TestRunClosesPoolOnCancellation(t *testing.T) {
+	// Start on a test-owned listener, cancel serving, and bound the wait for checker cleanup.
 	checker := &fakeChecker{}
 	server := New(testConfig(), checker)
 	listener, err := newListener()
@@ -282,6 +301,7 @@ func TestRunClosesPoolOnCancellation(t *testing.T) {
 
 // TestRunListenerRejectsListenerFailure verifies transport startup failures propagate and release the owned readiness checker.
 func TestRunListenerRejectsListenerFailure(t *testing.T) {
+	// Pass an already-closed listener to force serving failure after listener construction has succeeded.
 	listener, err := newListener()
 	require.NoError(t, err)
 	require.NoError(t, listener.Close())
@@ -293,6 +313,7 @@ func TestRunListenerRejectsListenerFailure(t *testing.T) {
 
 // TestDrainRefusesNewAdmission verifies drain rejects new API work with availability retry advice.
 func TestDrainRefusesNewAdmission(t *testing.T) {
+	// Register otherwise successful work, then drain before its first admission attempt.
 	server := New(testConfig(), &fakeChecker{})
 	server.api.GET("/test-admission", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	server.Drain()
@@ -303,6 +324,7 @@ func TestDrainRefusesNewAdmission(t *testing.T) {
 
 // TestRouteInventoryRegistersReadOnlyMethods verifies the installed route inventory exposes only GET and HEAD operations.
 func TestRouteInventoryRegistersReadOnlyMethods(t *testing.T) {
+	// Enumerate expected versioned paths independently from the router's installed method/path inventory.
 	server := artifactTestServer(artifactFixture())
 	expectedPaths := []string{
 		"/v1/registry",
@@ -331,6 +353,7 @@ func TestRouteInventoryRegistersReadOnlyMethods(t *testing.T) {
 		"/v1/releases/:schemaVersion/source-mappings",
 	}
 
+	// Check both permitted methods and complete paired registration, including probes outside the versioned API group.
 	routes := make(map[string]struct{})
 	for _, route := range server.engine.Routes() {
 		routes[route.Method+" "+route.Path] = struct{}{}
@@ -357,6 +380,7 @@ func TestRouteInventoryRegistersReadOnlyMethods(t *testing.T) {
 
 // TestShutdownForceClosesTransportAfterDeadline verifies unresponsive handlers cannot extend shutdown beyond its configured deadline.
 func TestShutdownForceClosesTransportAfterDeadline(t *testing.T) {
+	// Install a handler that ignores cancellation so only the configured shutdown deadline can release transport ownership.
 	cfg := testConfig()
 	cfg.Server.ShutdownTimeout = 20 * time.Millisecond
 	checker := &fakeChecker{}
@@ -382,6 +406,7 @@ func TestShutdownForceClosesTransportAfterDeadline(t *testing.T) {
 		}
 		responseErr <- err
 	}()
+	// Cancel only after handling starts, then require forced transport failure and checker closure.
 	<-started
 	cancel()
 	require.Error(t, <-done)
@@ -392,6 +417,7 @@ func TestShutdownForceClosesTransportAfterDeadline(t *testing.T) {
 
 // TestShutdownCancelsRequestContext verifies in-flight handlers receive cancellation when the server begins shutdown.
 func TestShutdownCancelsRequestContext(t *testing.T) {
+	// Observe cancellation inside an active transport request independently from the context controlling server lifetime.
 	checker := &fakeChecker{}
 	server := New(testConfig(), checker)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -422,6 +448,7 @@ func TestShutdownCancelsRequestContext(t *testing.T) {
 
 // TestRunClosesCheckerOnBindFailure verifies a listener bind failure propagates and releases the readiness checker.
 func TestRunClosesCheckerOnBindFailure(t *testing.T) {
+	// Hold a loopback address open so startup fails deterministically before it can serve traffic.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, listener.Close()) })
@@ -435,6 +462,7 @@ func TestRunClosesCheckerOnBindFailure(t *testing.T) {
 
 // TestRunStopsOnCancellation verifies normal cancellation returns successfully and closes owned readiness resources.
 func TestRunStopsOnCancellation(t *testing.T) {
+	// Supply an already-canceled lifetime context and require successful bounded startup/shutdown cleanup.
 	checker := &fakeChecker{}
 	server := New(testConfig(), checker)
 	server.http.Addr = "127.0.0.1:0"
@@ -446,6 +474,7 @@ func TestRunStopsOnCancellation(t *testing.T) {
 
 // testConfig supplies bounded server lifetimes and admission settings for deterministic lifecycle and route tests.
 func testConfig() introspection.Config {
+	// Use loopback ephemeral listeners, one admission slot, and short explicit budgets without external configuration.
 	return introspection.Config{
 		Server: introspection.ServerConfig{
 			Host:              "127.0.0.1",

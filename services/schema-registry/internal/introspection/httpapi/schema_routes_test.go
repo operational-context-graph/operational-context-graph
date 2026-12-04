@@ -32,8 +32,10 @@ import (
 const mappingBase = "/v1/releases/1.0.0/source-mappings/device-mapping"
 const candidateBase = "/v1/releases/1.0.0/schemas/incoming/source-mappings"
 
-// TestSchemaRoutesMetadataContentContextsPackageAndStores verifies selected metadata, exact content, bound contexts, embedded documents, and logical placements agree.
+// TestSchemaRoutesMetadataContentContextsPackageAndStores verifies selected metadata, exact content, bound contexts,
+// embedded documents, and logical placements agree.
 func TestSchemaRoutesMetadataContentContextsPackageAndStores(t *testing.T) {
+	// Reuse a consistent selected schema closure across metadata, content, relationship, package, and placement routes.
 	server := artifactTestServer(schemaFixture())
 
 	// Collection descriptors expose context links; selected HEAD responses retain the release header without a body.
@@ -92,7 +94,8 @@ func TestSchemaRoutesMetadataContentContextsPackageAndStores(t *testing.T) {
 	})
 }
 
-// TestSchemaRoutesRejectInvalidAndInconsistentData verifies malformed requests and corrupt selected schema relationships produce distinct safe errors.
+// TestSchemaRoutesRejectInvalidAndInconsistentData verifies malformed requests and corrupt selected schema
+// relationships produce distinct safe errors.
 func TestSchemaRoutesRejectInvalidAndInconsistentData(t *testing.T) {
 	// Missing schemas return 404; context collections reject pagination parameters because the complete binding set is required.
 	t.Run("unknown schema and pagination contexts fail", func(t *testing.T) {
@@ -122,7 +125,8 @@ func TestSchemaRoutesRejectInvalidAndInconsistentData(t *testing.T) {
 	})
 }
 
-// TestBoundContextsCoverEmptySeveralMissingAndDuplicateBindings verifies complete empty or multiple context sets and rejects absent or duplicated required bindings.
+// TestBoundContextsCoverEmptySeveralMissingAndDuplicateBindings verifies complete empty or multiple context sets and
+// rejects absent or duplicated required bindings.
 func TestBoundContextsCoverEmptySeveralMissingAndDuplicateBindings(t *testing.T) {
 	// Unbound schemas still return schema identity, self links, and a nonnull empty items array.
 	t.Run("no contexts returns complete empty wrapper", func(t *testing.T) {
@@ -144,7 +148,14 @@ func TestBoundContextsCoverEmptySeveralMissingAndDuplicateBindings(t *testing.T)
 		second.Revision = "rev-context-two"
 		fixture.artifacts[second.Revision] = second
 		fixture.resources[second.Revision], fixture.dependencies[second.Revision] = nil, nil
-		fixture.bindings["1.0.0\x00rev-schema"] = append(fixture.bindings["1.0.0\x00rev-schema"], model.SchemaContextBinding{SchemaVersion: "1.0.0", SchemaRevision: "rev-schema", ContextRevision: second.Revision})
+		fixture.bindings["1.0.0\x00rev-schema"] = append(
+			fixture.bindings["1.0.0\x00rev-schema"],
+			model.SchemaContextBinding{
+				SchemaVersion:   "1.0.0",
+				SchemaRevision:  "rev-schema",
+				ContextRevision: second.Revision,
+			},
+		)
 		response := serveArtifactRequest(artifactTestServer(fixture), http.MethodGet, "/v1/releases/1.0.0/schemas/device/contexts")
 		require.Equal(t, http.StatusOK, response.Code)
 		assert.Contains(t, response.Body.String(), `"rev-context-two"`)
@@ -153,9 +164,16 @@ func TestBoundContextsCoverEmptySeveralMissingAndDuplicateBindings(t *testing.T)
 	// Missing referenced contexts and duplicate binding revisions invalidate the entire collection with 500.
 	t.Run("missing or duplicate binding is inconsistent", func(t *testing.T) {
 		fixture := schemaFixture()
-		fixture.bindings["1.0.0\x00rev-schema"] = []model.SchemaContextBinding{{SchemaVersion: "1.0.0", SchemaRevision: "rev-schema", ContextRevision: "missing"}}
+		fixture.bindings["1.0.0\x00rev-schema"] = []model.SchemaContextBinding{
+			{
+				SchemaVersion:   "1.0.0",
+				SchemaRevision:  "rev-schema",
+				ContextRevision: "missing",
+			},
+		}
 		response := serveArtifactRequest(artifactTestServer(fixture), http.MethodGet, "/v1/releases/1.0.0/schemas/device/contexts")
 		assert.Equal(t, http.StatusInternalServerError, response.Code)
+
 		fixture = schemaFixture()
 		binding := fixture.bindings["1.0.0\x00rev-schema"][0]
 		fixture.bindings["1.0.0\x00rev-schema"] = append(fixture.bindings["1.0.0\x00rev-schema"], binding)
@@ -164,8 +182,10 @@ func TestBoundContextsCoverEmptySeveralMissingAndDuplicateBindings(t *testing.T)
 	})
 }
 
-// TestBoundContextsConcurrentCallersReceiveOneCompleteSet verifies simultaneous context requests return identical complete binding sets without partial results.
+// TestBoundContextsConcurrentCallersReceiveOneCompleteSet verifies simultaneous context requests return identical
+// complete binding sets without partial results.
 func TestBoundContextsConcurrentCallersReceiveOneCompleteSet(t *testing.T) {
+	// Keep fixture state immutable while concurrent workers collect successful complete binding responses.
 	server := artifactTestServer(schemaFixture())
 	const callers = 24
 	results := make(chan string, callers)
@@ -182,6 +202,7 @@ func TestBoundContextsConcurrentCallersReceiveOneCompleteSet(t *testing.T) {
 	}
 	group.Wait()
 	close(results)
+	// Compare collected bodies and require at least one result without claiming every worker's status was asserted.
 	var first string
 	for value := range results {
 		if first == "" {
@@ -195,19 +216,18 @@ func TestBoundContextsConcurrentCallersReceiveOneCompleteSet(t *testing.T) {
 
 // TestSchemaPackageConcurrentReadsAreStable verifies successful simultaneous reads return identical complete package bodies.
 func TestSchemaPackageConcurrentReadsAreStable(t *testing.T) {
+	// Collect successful package bodies from concurrent callers before comparing their complete serialized representations.
 	server := artifactTestServer(schemaFixture())
 	const callers = 32
 	bodies := make(chan string, callers)
 	var group sync.WaitGroup
 	for range callers {
-		group.Add(1)
-		go func() {
-			defer group.Done()
+		group.Go(func() {
 			response := serveArtifactRequest(server, http.MethodGet, "/v1/releases/1.0.0/schemas/device/package")
 			if response.Code == http.StatusOK {
 				bodies <- response.Body.String()
 			}
-		}()
+		})
 	}
 	group.Wait()
 	close(bodies)
@@ -221,8 +241,10 @@ func TestSchemaPackageConcurrentReadsAreStable(t *testing.T) {
 	require.NotEmpty(t, first)
 }
 
-// TestSchemaPackageSupportsBooleanSchemas verifies embedded boolean schemas retain their JSON values instead of becoming object-shaped documents.
+// TestSchemaPackageSupportsBooleanSchemas verifies embedded boolean schemas retain their JSON values instead of
+// becoming object-shaped documents.
 func TestSchemaPackageSupportsBooleanSchemas(t *testing.T) {
+	// Replace all selected views with matching boolean payload integrity so only document-shape preservation is under test.
 	fixture := schemaFixture()
 	value := fixture.selections["schema/device"]
 	value.Payload.Bytes = []byte("true")
@@ -238,8 +260,10 @@ func TestSchemaPackageSupportsBooleanSchemas(t *testing.T) {
 	assert.True(t, strings.Contains(string(body["schema"]), `"document":true`))
 }
 
-// TestSchemaPackageNegotiationConditionalsAndInvalidContextFailAtomically verifies negotiation and revalidation while invalid context JSON rejects the complete package.
+// TestSchemaPackageNegotiationConditionalsAndInvalidContextFailAtomically verifies negotiation and revalidation
+// while invalid context JSON rejects the complete package.
 func TestSchemaPackageNegotiationConditionalsAndInvalidContextFailAtomically(t *testing.T) {
+	// Reject unsupported media, then revalidate a gzip package using its selected-representation validator.
 	server := artifactTestServer(schemaFixture())
 	request := httptest.NewRequest(http.MethodGet, "/v1/releases/1.0.0/schemas/device/package", nil)
 	request.Header.Set("Accept", "text/plain")
@@ -262,6 +286,7 @@ func TestSchemaPackageNegotiationConditionalsAndInvalidContextFailAtomically(t *
 
 	fixture := schemaFixture()
 	contextArtifact := fixture.artifacts["rev-context"]
+	// Preserve byte integrity while breaking JSON syntax to isolate package document validation from digest checks.
 	contextArtifact.Payload.Bytes = []byte(`{`)
 	contextArtifact.Payload.Size = 1
 	contextArtifact.Payload.Digest = fixtureBytes(contextArtifact.Payload.Bytes, contextArtifact.Payload.MediaType).Digest
@@ -271,8 +296,10 @@ func TestSchemaPackageNegotiationConditionalsAndInvalidContextFailAtomically(t *
 	assert.NotContains(t, response.Body.String(), `"schema":`)
 }
 
-// TestSchemaPackageHandlesZeroAndSeveralContexts verifies package context arrays represent both unbound schemas and complete multiple-context selections.
+// TestSchemaPackageHandlesZeroAndSeveralContexts verifies package context arrays represent both unbound schemas and
+// complete multiple-context selections.
 func TestSchemaPackageHandlesZeroAndSeveralContexts(t *testing.T) {
+	// First remove all bindings, then use a fresh fixture with an additional selected context revision.
 	fixture := schemaFixture()
 	fixture.bindings = map[string][]model.SchemaContextBinding{}
 	response := serveArtifactRequest(artifactTestServer(fixture), http.MethodGet, "/v1/releases/1.0.0/schemas/device/package")
@@ -283,13 +310,21 @@ func TestSchemaPackageHandlesZeroAndSeveralContexts(t *testing.T) {
 	second := fixture.artifacts["rev-context"]
 	second.Revision = "rev-context-second"
 	fixture.artifacts[second.Revision] = second
-	fixture.bindings["1.0.0\x00rev-schema"] = append(fixture.bindings["1.0.0\x00rev-schema"], model.SchemaContextBinding{SchemaVersion: "1.0.0", SchemaRevision: "rev-schema", ContextRevision: second.Revision})
+	fixture.bindings["1.0.0\x00rev-schema"] = append(
+		fixture.bindings["1.0.0\x00rev-schema"],
+		model.SchemaContextBinding{
+			SchemaVersion:   "1.0.0",
+			SchemaRevision:  "rev-schema",
+			ContextRevision: second.Revision,
+		},
+	)
 	response = serveArtifactRequest(artifactTestServer(fixture), http.MethodGet, "/v1/releases/1.0.0/schemas/device/package")
 	require.Equal(t, http.StatusOK, response.Code)
 	assert.Equal(t, 2, strings.Count(response.Body.String(), `"document":{"@context":{}}`))
 }
 
-// TestSchemaPackageRejectsCorruptionAndDependencyFailuresWithoutPartialBody verifies invalid payloads and relationship failures publish only errors, never partial package documents.
+// TestSchemaPackageRejectsCorruptionAndDependencyFailuresWithoutPartialBody verifies invalid payloads and relationship
+// failures publish only errors, never partial package documents.
 func TestSchemaPackageRejectsCorruptionAndDependencyFailuresWithoutPartialBody(t *testing.T) {
 	// Corrupt declared payload integrity returns 500 without exposing any schema package fields.
 	t.Run("corrupt schema descriptor", func(t *testing.T) {
@@ -311,8 +346,10 @@ func TestSchemaPackageRejectsCorruptionAndDependencyFailuresWithoutPartialBody(t
 	})
 }
 
-// TestSchemaContentBooleanConditionalAndHistoricalReads verifies exact false content, bodyless revalidation, and successful simultaneous historical selection reads.
+// TestSchemaContentBooleanConditionalAndHistoricalReads verifies exact false content, bodiless revalidation, and
+// successful simultaneous historical selection reads.
 func TestSchemaContentBooleanConditionalAndHistoricalReads(t *testing.T) {
+	// Synchronize selected and immutable views around exact false bytes before testing revalidation and historical concurrent reads.
 	fixture := schemaFixture()
 	value := fixture.selections["schema/device"]
 	value.Payload.Bytes = []byte("false")
@@ -334,15 +371,14 @@ func TestSchemaContentBooleanConditionalAndHistoricalReads(t *testing.T) {
 	assert.Equal(t, http.StatusNotModified, response.Code)
 	assert.Empty(t, response.Body.String())
 
+	// Assert every worker's status after concurrent requests complete against the reused historical selection.
 	const callers = 24
 	var group sync.WaitGroup
 	statuses := make(chan int, callers)
 	for range callers {
-		group.Add(1)
-		go func() {
-			defer group.Done()
+		group.Go(func() {
 			statuses <- serveArtifactRequest(server, http.MethodGet, "/v1/releases/1.1.0/schemas/device/content").Code
-		}()
+		})
 	}
 	group.Wait()
 	close(statuses)
@@ -351,8 +387,10 @@ func TestSchemaContentBooleanConditionalAndHistoricalReads(t *testing.T) {
 	}
 }
 
-// TestSchemaContentRejectsCorruptDescriptor verifies a declared size mismatch produces an inconsistent-registry-state error instead of schema bytes.
+// TestSchemaContentRejectsCorruptDescriptor verifies a declared size mismatch produces
+// an inconsistent-registry-state error instead of schema bytes.
 func TestSchemaContentRejectsCorruptDescriptor(t *testing.T) {
+	// Change declared size only so otherwise valid schema bytes cannot bypass descriptor integrity checks.
 	fixture := schemaFixture()
 	value := fixture.selections["schema/device"]
 	value.Payload.Size++
@@ -362,15 +400,20 @@ func TestSchemaContentRejectsCorruptDescriptor(t *testing.T) {
 	assert.Contains(t, response.Body.String(), `"code":"inconsistent-registry-state"`)
 }
 
-// TestSchemaCollectionPaginatesAndFiltersExactValues verifies 1001 selected schemas paginate into 1000-item and one-item pages under a class filter.
-// Unsupported classes and malformed dependency revisions return bad-request responses.
+// TestSchemaCollectionPaginatesAndFiltersExactValues verifies 1001 selected schemas paginate into 1000-item and
+// one-item pages under a class filter. Unsupported classes and malformed dependency revisions return bad-request
+// responses.
 func TestSchemaCollectionPaginatesAndFiltersExactValues(t *testing.T) {
+	// Arrange 1001 class-matching schemas to force a maximum-size page and exactly one remaining selection.
 	fixture := schemaFixture()
 	class := "entity-type"
 	items := make([]model.Artifact, 0, 1001)
 	for index := range 1001 {
 		typeName := fmt.Sprintf("schema-%04d", index)
-		items = append(items, fixtureArtifact(fmt.Sprintf("revision-%04d", index), "schema", typeName, &class, nil, []byte(`true`)))
+		items = append(
+			items,
+			fixtureArtifact(fmt.Sprintf("revision-%04d", index), "schema", typeName, &class, nil, []byte(`true`)),
+		)
 		items[index].Payload.MediaType = "application/schema+json"
 	}
 	fixture.collections["1.0.0"] = items
@@ -390,14 +433,17 @@ func TestSchemaCollectionPaginatesAndFiltersExactValues(t *testing.T) {
 	assert.Len(t, page.Items, 1)
 	assert.Nil(t, page.NextCursor)
 
+	// Contrast valid filtered continuation with unsupported class and malformed dependency selectors.
 	response = serveArtifactRequest(server, http.MethodGet, "/v1/releases/1.0.0/schemas?schemaClass=unknown")
 	assert.Equal(t, http.StatusBadRequest, response.Code)
 	response = serveArtifactRequest(server, http.MethodGet, "/v1/releases/1.0.0/schemas?dependsOnRevision=bad/path")
 	assert.Equal(t, http.StatusBadRequest, response.Code)
 }
 
-// TestSchemaCollectionSupportsEmptyOneItemAndExactDependencyFilters verifies empty page shapes and combined class/dependency filters return only matching selections.
+// TestSchemaCollectionSupportsEmptyOneItemAndExactDependencyFilters verifies empty page shapes and combined
+// class/dependency filters return only matching selections.
 func TestSchemaCollectionSupportsEmptyOneItemAndExactDependencyFilters(t *testing.T) {
+	// Verify an empty selected collection before contrasting matching and nonmatching conjunctive dependency/class predicates.
 	fixture := schemaFixture()
 	fixture.collections["1.0.0"] = nil
 	response := serveArtifactRequest(artifactTestServer(fixture), http.MethodGet, "/v1/releases/1.0.0/schemas")
@@ -406,7 +452,14 @@ func TestSchemaCollectionSupportsEmptyOneItemAndExactDependencyFilters(t *testin
 	assert.Contains(t, response.Body.String(), `"nextCursor":null`)
 
 	fixture = schemaFixture()
-	fixture.dependencies["rev-schema"] = []model.Dependency{{ArtifactRevision: "rev-schema", Kind: "context", ArtifactType: "device", Revision: "rev-context"}}
+	fixture.dependencies["rev-schema"] = []model.Dependency{
+		{
+			ArtifactRevision: "rev-schema",
+			Kind:             "context",
+			ArtifactType:     "device",
+			Revision:         "rev-context",
+		},
+	}
 	response = serveArtifactRequest(artifactTestServer(fixture), http.MethodGet, "/v1/releases/1.0.0/schemas?schemaClass=entity-type&dependsOnRevision=rev-context")
 	require.Equal(t, http.StatusOK, response.Code)
 	assert.Contains(t, response.Body.String(), `"artifactType":"device"`)
@@ -416,21 +469,21 @@ func TestSchemaCollectionSupportsEmptyOneItemAndExactDependencyFilters(t *testin
 	assert.Contains(t, response.Body.String(), `"items":[]`)
 }
 
-// TestSchemaCollectionConcurrentReadSnapshotsRemainIndependent verifies successful simultaneous reads of one selected release return identical schema page bodies.
+// TestSchemaCollectionConcurrentReadSnapshotsRemainIndependent verifies successful simultaneous reads of one selected
+// release return identical schema page bodies.
 func TestSchemaCollectionConcurrentReadSnapshotsRemainIndependent(t *testing.T) {
+	// Collect successful complete pages from immutable fixture state and compare bodies after joining all callers.
 	server := artifactTestServer(schemaFixture())
 	const callers = 32
 	results := make(chan string, callers)
 	var group sync.WaitGroup
 	for range callers {
-		group.Add(1)
-		go func() {
-			defer group.Done()
+		group.Go(func() {
 			response := serveArtifactRequest(server, http.MethodGet, "/v1/releases/1.0.0/schemas")
 			if response.Code == http.StatusOK {
 				results <- response.Body.String()
 			}
-		}()
+		})
 	}
 	group.Wait()
 	close(results)
@@ -444,8 +497,10 @@ func TestSchemaCollectionConcurrentReadSnapshotsRemainIndependent(t *testing.T) 
 	require.NotEmpty(t, first)
 }
 
-// TestSchemaStoresSupportSourceRecordsAndSeveralSortedStores verifies source records have empty placements and canonical schemas expose sorted logical store sets.
+// TestSchemaStoresSupportSourceRecordsAndSeveralSortedStores verifies source records have empty placements and
+// canonical schemas expose sorted logical store sets.
 func TestSchemaStoresSupportSourceRecordsAndSeveralSortedStores(t *testing.T) {
+	// Supply unsorted canonical placements before changing a fresh schema to a source record with no stores.
 	fixture := schemaFixture()
 	fixture.stores["1.0.0\x00device"] = []model.StorageEntry{{Store: "telemetry-store"}, {Store: "data-center-inventory"}}
 	response := serveArtifactRequest(artifactTestServer(fixture), http.MethodGet, "/v1/releases/1.0.0/schemas/device/stores")
@@ -480,14 +535,12 @@ func TestSchemaStoresAbsentAndConcurrentCallers(t *testing.T) {
 		results := make(chan string, callers)
 		var group sync.WaitGroup
 		for range callers {
-			group.Add(1)
-			go func() {
-				defer group.Done()
+			group.Go(func() {
 				response := serveArtifactRequest(server, http.MethodGet, "/v1/releases/1.0.0/schemas/device/stores")
 				if response.Code == http.StatusOK {
 					results <- response.Body.String()
 				}
-			}()
+			})
 		}
 		group.Wait()
 		close(results)
@@ -504,8 +557,10 @@ func TestSchemaStoresAbsentAndConcurrentCallers(t *testing.T) {
 	})
 }
 
-// TestSourceMappingCollectionRejectsUnknownSchemasAndEmptyFilters verifies schema selectors resolve visible selections and explicitly empty filters fail validation.
+// TestSourceMappingCollectionRejectsUnknownSchemasAndEmptyFilters verifies schema selectors resolve visible selections
+// and explicitly empty filters fail validation.
 func TestSourceMappingCollectionRejectsUnknownSchemasAndEmptyFilters(t *testing.T) {
+	// Distinguish well-formed absent selected schema filters from explicitly empty engine or profile predicates.
 	server := artifactTestServer(schemaFixture())
 	for _, path := range []string{
 		"/v1/releases/1.0.0/source-mappings?sourceArtifactType=missing",
@@ -522,8 +577,11 @@ func TestSourceMappingCollectionRejectsUnknownSchemasAndEmptyFilters(t *testing.
 	}
 }
 
-// TestSourceMappingCollectionFiltersEnvelopeAndConcurrentReads verifies resolved mapping filters, complete collection envelopes, and stable simultaneous results.
+// TestSourceMappingCollectionFiltersEnvelopeAndConcurrentReads verifies resolved mapping filters, complete collection
+// envelopes, and stable simultaneous results.
 func TestSourceMappingCollectionFiltersEnvelopeAndConcurrentReads(t *testing.T) {
+	// Establish a conjunctive resolved-mapping match and an unmatched
+	// engine filter before checking concurrent response stability.
 	server := artifactTestServer(mappingFixture())
 	path := "/v1/releases/1.0.0/source-mappings?sourceArtifactType=device&targetArtifactType=device&engineLanguage=arbitrary-engine&executionProfile=arbitrary-profile"
 	response := serveArtifactRequest(server, http.MethodGet, path)
@@ -541,14 +599,12 @@ func TestSourceMappingCollectionFiltersEnvelopeAndConcurrentReads(t *testing.T) 
 	results := make(chan string, callers)
 	var group sync.WaitGroup
 	for range callers {
-		group.Add(1)
-		go func() {
-			defer group.Done()
+		group.Go(func() {
 			result := serveArtifactRequest(server, http.MethodGet, path)
 			if result.Code == http.StatusOK {
 				results <- result.Body.String()
 			}
-		}()
+		})
 	}
 	group.Wait()
 	close(results)
@@ -562,7 +618,8 @@ func TestSourceMappingCollectionFiltersEnvelopeAndConcurrentReads(t *testing.T) 
 	require.NotEmpty(t, first)
 }
 
-// TestSourceMappingCollectionPaginatesAndAcceptsSharedSources verifies multiple mappings may select the same source and paginate without losing candidates.
+// TestSourceMappingCollectionPaginatesAndAcceptsSharedSources verifies multiple mappings may select the same source
+// and paginate without losing candidates.
 func TestSourceMappingCollectionPaginatesAndAcceptsSharedSources(t *testing.T) {
 	// The maximum page exposes 1000 candidates and a continuation that returns the final candidate without another cursor.
 	t.Run("1001 mappings paginate through an unsigned cursor", func(t *testing.T) {
@@ -615,8 +672,10 @@ func TestSourceMappingCollectionPaginatesAndAcceptsSharedSources(t *testing.T) {
 	})
 }
 
-// TestSourceMappingCursorUsesLastMatchingFilteredItem verifies continuation advances from the final returned match rather than unrelated selections or lookahead items.
+// TestSourceMappingCursorUsesLastMatchingFilteredItem verifies continuation advances from the final returned match
+// rather than unrelated selections or lookahead items.
 func TestSourceMappingCursorUsesLastMatchingFilteredItem(t *testing.T) {
+	// Place many excluded mappings before two matching candidates so unfiltered positions cannot define continuation.
 	fixture := mappingFixture()
 	items := make([]model.Artifact, 0, 1002)
 	for index := range 1002 {
@@ -648,7 +707,12 @@ func TestSourceMappingCursorUsesLastMatchingFilteredItem(t *testing.T) {
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, "mapping-filter-1000", page.Items[0].ArtifactType)
 	require.NotNil(t, page.NextCursor)
-	response = serveArtifactRequest(server, http.MethodGet, "/v1/releases/1.0.0/source-mappings?engineLanguage=keep&limit=1&cursor="+url.QueryEscape(*page.NextCursor))
+	// Resume after the returned match, not after the extra matching lookahead item.
+	response = serveArtifactRequest(
+		server,
+		http.MethodGet,
+		"/v1/releases/1.0.0/source-mappings?engineLanguage=keep&limit=1&cursor="+url.QueryEscape(*page.NextCursor),
+	)
 	require.Equal(t, http.StatusOK, response.Code)
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
 	require.Len(t, page.Items, 1)
@@ -656,8 +720,10 @@ func TestSourceMappingCursorUsesLastMatchingFilteredItem(t *testing.T) {
 	assert.Nil(t, page.NextCursor)
 }
 
-// TestSourceMappingFiltersUseResolvedDependenciesNotMappingIdentity verifies source and target selectors match resolved schema dependencies, not logical mapping names.
+// TestSourceMappingFiltersUseResolvedDependenciesNotMappingIdentity verifies source and target selectors match
+// resolved schema dependencies, not logical mapping names.
 func TestSourceMappingFiltersUseResolvedDependenciesNotMappingIdentity(t *testing.T) {
+	// Rename only the mapping identity while keeping its source dependency and descriptor evidence synchronized.
 	fixture := mappingFixture()
 	mapping := fixture.selections["source-mapping/device-mapping"]
 	mapping.Type = "publisher-descriptor-name"
@@ -672,8 +738,10 @@ func TestSourceMappingFiltersUseResolvedDependenciesNotMappingIdentity(t *testin
 	assert.Contains(t, response.Body.String(), `"sourceSchema":{"artifactRevision":"rev-schema"`)
 }
 
-// TestSourceMappingRoutesPreserveOpaqueProgramMetadata verifies arbitrary engine metadata and program links survive while packages embed exact opaque Base64 content.
+// TestSourceMappingRoutesPreserveOpaqueProgramMetadata verifies arbitrary engine metadata and program links survive
+// while packages embed exact opaque Base64 content.
 func TestSourceMappingRoutesPreserveOpaqueProgramMetadata(t *testing.T) {
+	// Compare metadata links with packaged opaque bytes while retaining arbitrary engine identifiers unchanged.
 	server := artifactTestServer(mappingFixture())
 
 	response := serveArtifactRequest(server, http.MethodGet, "/v1/releases/1.0.0/source-mappings/device-mapping")
@@ -687,7 +755,8 @@ func TestSourceMappingRoutesPreserveOpaqueProgramMetadata(t *testing.T) {
 	assert.NotContains(t, response.Body.String(), "execute")
 }
 
-// TestSourceSchemaMappingLookupErrorsIntegrityAndConditionals verifies source-scoped lookup errors, descriptor/projection integrity, and bodyless conditional metadata responses.
+// TestSourceSchemaMappingLookupErrorsIntegrityAndConditionals verifies source-scoped lookup errors,
+// descriptor/projection integrity, and bodiless conditional metadata responses.
 func TestSourceSchemaMappingLookupErrorsIntegrityAndConditionals(t *testing.T) {
 	// Missing source schemas and missing mapping identities return distinct schema-not-in-release and artifact-not-in-release codes.
 	t.Run("absent schema and mapping have distinct failures", func(t *testing.T) {
@@ -728,6 +797,7 @@ func TestSourceSchemaMappingLookupErrorsIntegrityAndConditionals(t *testing.T) {
 // media types return 406 and successful HEAD responses contain no body.
 // Successful concurrent GET responses have identical, nonempty package bodies.
 func TestSourceMappingPackageNegotiationAndConcurrentReads(t *testing.T) {
+	// Exercise unsupported media and bodyless HEAD before collecting successful concurrent package bodies.
 	server := artifactTestServer(mappingFixture())
 	request := httptest.NewRequest(http.MethodGet, "/v1/releases/1.0.0/source-mappings/device-mapping/package", nil)
 	request.Header.Set("Accept", "text/plain")
@@ -766,24 +836,26 @@ func TestSourceMappingPackageNegotiationAndConcurrentReads(t *testing.T) {
 	require.NotEmpty(t, first)
 }
 
-// TestSourceMappingPackageConcurrentCallersReceiveOneReleaseSnapshot verifies each simultaneous package response contains one internally consistent selected-release closure.
+// TestSourceMappingPackageConcurrentCallersReceiveOneReleaseSnapshot verifies each simultaneous package response
+// contains one internally consistent selected-release closure.
 func TestSourceMappingPackageConcurrentCallersReceiveOneReleaseSnapshot(t *testing.T) {
+	// Capture complete successful package bytes from concurrent callers without mutating selected release state.
 	server := artifactTestServer(mappingFixture())
 	const callers = 32
 	results := make(chan []byte, callers)
 	var group sync.WaitGroup
 	for range callers {
-		group.Add(1)
-		go func() {
-			defer group.Done()
+		group.Go(func() {
 			response := serveArtifactRequest(server, http.MethodGet, "/v1/releases/1.0.0/source-mappings/device-mapping/package")
 			if response.Code == http.StatusOK {
 				results <- response.Body.Bytes()
 			}
-		}()
+		})
 	}
 	group.Wait()
 	close(results)
+
+	// Verify each collected closure's release, schemas, logical stores, and encoded program representation before comparing bytes.
 	var first []byte
 	for value := range results {
 		var body struct {
@@ -810,7 +882,8 @@ func TestSourceMappingPackageConcurrentCallersReceiveOneReleaseSnapshot(t *testi
 	require.NotNil(t, first)
 }
 
-// TestSourceMappingPackageMissingDependenciesAndConditionalResponses verifies absent selected schemas/mappings and failed resource reads expose no partial package fields.
+// TestSourceMappingPackageMissingDependenciesAndConditionalResponses verifies absent selected schemas/mappings
+// and failed resource reads expose no partial package fields.
 func TestSourceMappingPackageMissingDependenciesAndConditionalResponses(t *testing.T) {
 	// Missing selected inputs return 404 without publishing any mapping package fields.
 	t.Run("absent source schema and mapping have no partial package", func(t *testing.T) {
@@ -837,7 +910,8 @@ func TestSourceMappingPackageMissingDependenciesAndConditionalResponses(t *testi
 	})
 }
 
-// TestSourceMappingPackageRejectsMissingStoresAndCorruptSchemas verifies canonical target placements and valid schema documents are required before package success.
+// TestSourceMappingPackageRejectsMissingStoresAndCorruptSchemas verifies canonical target placements and valid schema
+// documents are required before package success.
 func TestSourceMappingPackageRejectsMissingStoresAndCorruptSchemas(t *testing.T) {
 	// Missing required canonical placements return 500 without an incomplete target-store list.
 	t.Run("missing canonical target stores", func(t *testing.T) {
@@ -861,6 +935,7 @@ func TestSourceMappingPackageRejectsMissingStoresAndCorruptSchemas(t *testing.T)
 
 // TestSourceMappingPackageRejectsCorruptProgram verifies altered opaque program content prevents successful package generation.
 func TestSourceMappingPackageRejectsCorruptProgram(t *testing.T) {
+	// Alter only program digest evidence so package assembly cannot publish content under an inconsistent binding.
 	fixture := mappingFixture()
 	mapping := fixture.selections["source-mapping/device-mapping"]
 	resource := fixture.resources[mapping.Revision][0]
@@ -872,6 +947,7 @@ func TestSourceMappingPackageRejectsCorruptProgram(t *testing.T) {
 
 // TestSourceMappingPackageOpaqueProgramBoundaries verifies empty, one-byte, and exact 16 MiB programs preserve size, digest, and decoded content.
 func TestSourceMappingPackageOpaqueProgramBoundaries(t *testing.T) {
+	// Cover empty, nontext one-byte, and inclusive maximum-size program content through the complete HTTP package path.
 	for _, test := range []struct {
 		name string
 		body []byte
@@ -904,6 +980,7 @@ func TestSourceMappingPackageOpaqueProgramBoundaries(t *testing.T) {
 			require.Len(t, body.Programs, 1)
 			assert.Equal(t, int64(len(test.body)), body.Programs[0].Size)
 			assert.Equal(t, resource.Digest, body.Programs[0].Digest)
+			// Decode the wire content and compare exact bytes without requiring nil and empty slices to share representation.
 			decoded, err := base64.StdEncoding.DecodeString(body.Programs[0].Content)
 			require.NoError(t, err)
 			if len(test.body) == 0 {
@@ -917,6 +994,7 @@ func TestSourceMappingPackageOpaqueProgramBoundaries(t *testing.T) {
 
 // schemaFixture supplies selected schemas with bound contexts and canonical logical storage placements.
 func schemaFixture() *artifactTestSnapshot {
+	// Specialize artifact media types and synchronize selected, immutable, and collection views of the same revisions.
 	fixture := artifactFixture()
 	schema := fixture.selections["schema/device"]
 	schema.Payload.MediaType = "application/schema+json"
@@ -933,6 +1011,7 @@ func schemaFixture() *artifactTestSnapshot {
 
 // mappingFixture supplies a consistent source mapping, exact schema dependencies, and opaque program resources.
 func mappingFixture() *artifactTestSnapshot {
+	// Attach one opaque program with exact integrity before deriving matching descriptor and projection evidence.
 	fixture := schemaFixture()
 	mapping := fixture.selections["source-mapping/device-mapping"]
 	program := []byte("opaque\x00program")
@@ -944,6 +1023,7 @@ func mappingFixture() *artifactTestSnapshot {
 			ByteDescriptor:   fixtureBytes(program, "application/vnd.example.program"),
 		},
 	}
+	// Reuse the selected schema as source and target while preserving arbitrary engine metadata.
 	detail := model.SourceMappingDetail{
 		SchemaVersion:         "1.0.0",
 		MappingRevision:       mapping.Revision,
@@ -958,10 +1038,8 @@ func mappingFixture() *artifactTestSnapshot {
 				TargetArtifactType: "device",
 				TargetRevision:     "rev-schema",
 				Cardinality:        "one",
-				ProgramBinding: model.ProgramBinding{
-					ProgramName:   "program.bin",
-					ProgramDigest: fixture.resources[mapping.Revision][0].Digest,
-				},
+				ProgramName:        "program.bin",
+				ProgramDigest:      fixture.resources[mapping.Revision][0].Digest,
 			},
 		},
 	}
@@ -969,13 +1047,25 @@ func mappingFixture() *artifactTestSnapshot {
 	return fixture
 }
 
-// setMappingFixture synchronizes mapping descriptor bytes, selected artifact metadata, dependencies, and resolved projections after fixture changes.
+// setMappingFixture synchronizes mapping descriptor bytes, selected artifact metadata, dependencies, and
+// esolved projections after fixture changes.
 func setMappingFixture(fixture *artifactTestSnapshot, item model.Artifact, detail model.SourceMappingDetail) {
+	// Derive descriptor program bindings and unique schema dependencies from the resolved detail supplied by the test.
 	programs := map[string]any{"transformations": make([]any, 0, len(detail.Transformations))}
 	if detail.Condition != nil {
-		programs["condition"] = map[string]any{"programRef": detail.Condition.ProgramName, "programDigest": detail.Condition.ProgramDigest}
+		programs["condition"] = map[string]any{
+			"programRef":    detail.Condition.ProgramName,
+			"programDigest": detail.Condition.ProgramDigest,
+		}
 	}
-	dependencies := []model.Dependency{{ArtifactRevision: item.Revision, Kind: "schema", ArtifactType: detail.SourceArtifactType, Revision: detail.SourceRevision}}
+	dependencies := []model.Dependency{
+		{
+			ArtifactRevision: item.Revision,
+			Kind:             "schema",
+			ArtifactType:     detail.SourceArtifactType,
+			Revision:         detail.SourceRevision,
+		},
+	}
 	seen := map[string]bool{detail.SourceRevision: true}
 
 	for _, transformation := range detail.Transformations {
@@ -983,7 +1073,10 @@ func setMappingFixture(fixture *artifactTestSnapshot, item model.Artifact, detai
 			"programRef":    transformation.ProgramName,
 			"programDigest": transformation.ProgramDigest,
 			"cardinality":   transformation.Cardinality,
-			"targetSchema":  map[string]any{"id": transformation.TargetArtifactType, "revision": transformation.TargetRevision},
+			"targetSchema": map[string]any{
+				"id":       transformation.TargetArtifactType,
+				"revision": transformation.TargetRevision,
+			},
 		})
 		if !seen[transformation.TargetRevision] {
 			dependencies = append(dependencies, model.Dependency{
@@ -995,6 +1088,8 @@ func setMappingFixture(fixture *artifactTestSnapshot, item model.Artifact, detai
 			seen[transformation.TargetRevision] = true
 		}
 	}
+	// Serialize a matching authoritative descriptor rather than letting
+	// projection-only mutations accidentally pass integrity checks.
 	data, err := json.Marshal(map[string]any{
 		"$schema":       "https://example.test/mapping-1.0.0",
 		"formatVersion": sourcemappingmodel.FormatVersion,
@@ -1011,6 +1106,7 @@ func setMappingFixture(fixture *artifactTestSnapshot, item model.Artifact, detai
 		panic(err)
 	}
 
+	// Refresh every indexed view and resource owner after descriptor bytes or mapping identity change.
 	item.Payload = fixtureBytes(data, "application/vnd.apeiro.ocg.source-mapping.v1+json")
 	fixture.artifacts[item.Revision], fixture.selections["source-mapping/"+item.Type] = item, item
 	for index := range fixture.collections[detail.SchemaVersion] {
@@ -1024,8 +1120,10 @@ func setMappingFixture(fixture *artifactTestSnapshot, item model.Artifact, detai
 	fixture.mappings[item.Revision], fixture.dependencies[item.Revision] = detail, dependencies
 }
 
-// multiMappingFixture creates candidates sharing a source and programs while retaining distinct mapping identities and ordered targets.
+// multiMappingFixture creates candidates sharing a source and programs while retaining distinct mapping identities
+// and ordered targets.
 func multiMappingFixture() *artifactTestSnapshot {
+	// Add distinct source and canonical target schemas with overlapping logical placements.
 	fixture := mappingFixture()
 	source := fixtureArtifact("rev-source", "schema", "incoming", new("source-record"), nil, []byte("true"))
 	source.Payload.MediaType = "application/schema+json"
@@ -1052,6 +1150,8 @@ func multiMappingFixture() *artifactTestSnapshot {
 	first := detail.Transformations[0]
 	edgeTransformation := first
 	edgeTransformation.TargetArtifactType, edgeTransformation.TargetRevision, edgeTransformation.Cardinality = "located-in", "rev-edge", "many"
+
+	// Retain repeated ordered transformations sharing bytes, then add a second mapping without a condition.
 	detail.Transformations = []model.SourceMappingTransformation{first, edgeTransformation, first}
 	setMappingFixture(fixture, mapping, detail)
 	second := mapping
@@ -1068,6 +1168,7 @@ func multiMappingFixture() *artifactTestSnapshot {
 // mappingJSON requires a successful complete response and decodes its JSON for cross-route contract comparisons.
 func mappingJSON(t testing.TB, response *httptest.ResponseRecorder) map[string]any {
 	t.Helper()
+	// Fail before decoding error envelopes so callers compare successful complete mapping wire objects only.
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var result map[string]any
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
@@ -1076,6 +1177,7 @@ func mappingJSON(t testing.TB, response *httptest.ResponseRecorder) map[string]a
 
 // TestMappingHTTPUsesSharedRepresentation verifies HTTP package bytes match the shared response builder.
 func TestMappingHTTPUsesSharedRepresentation(t *testing.T) {
+	// Derive a direct builder baseline for simple and shared-program closures, then compare individual and collection HTTP models.
 	for _, test := range []struct {
 		name       string
 		fixture    func() *artifactTestSnapshot
@@ -1092,6 +1194,7 @@ func TestMappingHTTPUsesSharedRepresentation(t *testing.T) {
 			require.NoError(t, err)
 			encoded, err := json.Marshal(body)
 			require.NoError(t, err)
+			// Compare exact serialization and validator before checking the equivalent package item in its collection wrapper.
 			response := serveArtifactRequest(server, http.MethodGet, mappingBase+"/package")
 			require.Equal(t, http.StatusOK, response.Code)
 			require.Equal(t, encoded, response.Body.Bytes())
@@ -1107,6 +1210,7 @@ func TestMappingHTTPUsesSharedRepresentation(t *testing.T) {
 // TestMappingModelsAreCompleteAndEqualAcrossResources verifies individual, collection, and package mapping models agree,
 // including links, boolean schemas, and deduplicated programs.
 func TestMappingModelsAreCompleteAndEqualAcrossResources(t *testing.T) {
+	// Capture direct metadata and assert complete contract fields before comparing its collection and package projections.
 	server := artifactTestServer(multiMappingFixture())
 	direct := mappingJSON(t, serveArtifactRequest(server, http.MethodGet, mappingBase))
 	for _, name := range []string{
@@ -1139,6 +1243,8 @@ func TestMappingModelsAreCompleteAndEqualAcrossResources(t *testing.T) {
 		require.NotEmpty(t, items)
 		require.Equal(t, direct, items[0])
 	}
+
+	// Inspect ordered bindings separately from deduplicated embedded program bytes.
 	programs := direct["programs"].(map[string]any)
 	condition := programs["condition"].(map[string]any)
 	require.Len(t, condition, 6)
@@ -1166,6 +1272,8 @@ func TestMappingModelsAreCompleteAndEqualAcrossResources(t *testing.T) {
 		}
 	}
 	require.Equal(t, false, schemas[2].(map[string]any)["document"])
+
+	// Round-trip each embedded program and recompute integrity while preserving boolean schema documents.
 	bytePrograms := packageObject["programs"].([]any)
 	require.Len(t, bytePrograms, 2, "shared transformation bytes must occur once")
 	for _, value := range bytePrograms {
@@ -1183,8 +1291,11 @@ func TestMappingModelsAreCompleteAndEqualAcrossResources(t *testing.T) {
 	require.Equal(t, "/v1/releases/1.0.0/source-mappings?sourceArtifactType=incoming", metadata["links"].(map[string]any)["sourceMappings"])
 }
 
-// TestCandidateCollectionFiltersAndCursorBindings verifies exact candidate filters, page shapes, and resource/source/limit/filter cursor bindings while rejecting unsupported route parameters.
+// TestCandidateCollectionFiltersAndCursorBindings verifies exact candidate filters, page shapes, and
+// resource/source/limit/filter cursor bindings while rejecting unsupported route parameters.
 func TestCandidateCollectionFiltersAndCursorBindings(t *testing.T) {
+	// Exercise both metadata and package candidates against exact filters,
+	// allowed query names, and isolated continuation namespaces.
 	server := artifactTestServer(multiMappingFixture())
 	for _, base := range []string{candidateBase, candidateBase + "/packages"} {
 		for _, filter := range []string{"missing", "device-mapping-two"} {
@@ -1212,6 +1323,7 @@ func TestCandidateCollectionFiltersAndCursorBindings(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, response.Code, query)
 			require.Contains(t, response.Body.String(), `"code":"invalid-query-parameter"`)
 		}
+		// Obtain a legitimate continuation before changing resource, page size, filter, or source-schema bindings.
 		first := mappingJSON(t, serveArtifactRequest(server, http.MethodGet, base+"?limit=1"))
 		require.Len(t, first["items"], 1)
 		token := first["nextCursor"].(string)
@@ -1245,8 +1357,10 @@ func TestCandidateCollectionFiltersAndCursorBindings(t *testing.T) {
 	}
 }
 
-// TestPackagePageFailsAtomicallyForLaterMapping verifies a later mapping's corrupt binding or bytes rejects the whole page while preserving selected-version metadata.
+// TestPackagePageFailsAtomicallyForLaterMapping verifies a later mapping's corrupt binding or bytes rejects the
+// whole page while preserving selected-version metadata.
 func TestPackagePageFailsAtomicallyForLaterMapping(t *testing.T) {
+	// Corrupt only the second mapping so direct access to the first remains a successful control case.
 	for _, change := range []func(*artifactTestSnapshot){
 		func(f *artifactTestSnapshot) {
 			value := f.mappings["rev-mapping-two"]
@@ -1260,6 +1374,7 @@ func TestPackagePageFailsAtomicallyForLaterMapping(t *testing.T) {
 		change(fixture)
 		server := artifactTestServer(fixture)
 		require.Equal(t, http.StatusOK, serveArtifactRequest(server, http.MethodGet, mappingBase+"/package").Code)
+		// A later failure must suppress the entire items array while retaining resolved selected-version metadata.
 		response := serveArtifactRequest(server, http.MethodGet, candidateBase+"/packages")
 		require.Equal(t, http.StatusInternalServerError, response.Code)
 		require.Contains(t, response.Body.String(), `"code":"inconsistent-registry-state"`)
@@ -1276,6 +1391,7 @@ type alternatingMappingReader struct {
 
 // Read counts invocations and alternates current-version metadata without changing immutable selected-release content.
 func (r *alternatingMappingReader) Read(ctx context.Context, fn func(context.Context, release.Snapshot) error) error {
+	// Copy pointer coordinates per invocation; shared nested content remains immutable across concurrent requests.
 	snapshotCopy := *r.snapshot
 	if r.calls.Add(1)%2 == 0 {
 		snapshotCopy.current.SchemaVersion = "2.0.0"
@@ -1283,8 +1399,10 @@ func (r *alternatingMappingReader) Read(ctx context.Context, fn func(context.Con
 	return fn(ctx, &snapshotCopy)
 }
 
-// TestMappingRequestsUseOneSnapshotAndConditionalRepresentation verifies one read per request, stable selected-content validators despite pointer changes, and concurrent HEAD/coding behavior.
+// TestMappingRequestsUseOneSnapshotAndConditionalRepresentation verifies one read per request, stable selected-content
+// validators despite pointer changes, and concurrent HEAD/coding behavior.
 func TestMappingRequestsUseOneSnapshotAndConditionalRepresentation(t *testing.T) {
+	// Alternate current metadata without changing selected content to expose extra reads and unstable representation validators.
 	fixture := multiMappingFixture()
 	fixture.releases["2.0.0"] = model.Release{SchemaVersion: "2.0.0"}
 	reader := &alternatingMappingReader{snapshot: fixture}
@@ -1313,6 +1431,8 @@ func TestMappingRequestsUseOneSnapshotAndConditionalRepresentation(t *testing.T)
 		require.Equal(t, "gzip", head.Header().Get("Content-Encoding"))
 		require.NotEqual(t, response.Header().Get("ETag"), head.Header().Get("ETag"))
 	}
+
+	// Exercise all route modes concurrently and assert every completion status after joining the workers.
 	var group sync.WaitGroup
 	results := make(chan int, 32)
 	for index := range 32 {
@@ -1334,11 +1454,13 @@ type mappingRegressionReader struct{ snapshot release.Snapshot }
 
 // Read passes the instrumented snapshot to the callback without adding another lookup layer.
 func (r mappingRegressionReader) Read(ctx context.Context, fn func(context.Context, release.Snapshot) error) error {
+	// Preserve instrumented snapshot capabilities so service-level lookup and content-load counts remain observable.
 	return fn(ctx, r.snapshot)
 }
 
 // mappingRegressionServer installs instrumented release and artifact readers for mapping lookup and content-load regression tests.
 func mappingRegressionServer(snapshot release.Snapshot) *Server {
+	// Replace both services with the same instrumented read boundary while retaining the complete production route inventory.
 	server := artifactTestServer(mappingFixture())
 	reader := mappingRegressionReader{snapshot: snapshot}
 	server.artifacts, server.releases = usecase.New(reader), release.New(reader)
@@ -1353,12 +1475,14 @@ type schemaLookupSnapshot struct {
 
 // ReleaseArtifactMetadata records each schema lookup while delegating fixture selection behavior.
 func (s *schemaLookupSnapshot) ReleaseArtifactMetadata(ctx context.Context, version, kind, artifactType string) (model.Artifact, error) {
+	// Count metadata capability calls before delegating selection; these counters are used by sequential regression requests.
 	s.lookups[artifactType]++
 	return s.ReleaseArtifact(ctx, version, kind, artifactType)
 }
 
 // repeatedTargetFixture fills the transformation limit with repeated references to a small set of selected schemas.
 func repeatedTargetFixture() *artifactTestSnapshot {
+	// Repeat two target references up to the profile limit while keeping only a few distinct schema identities.
 	fixture := multiMappingFixture()
 	mapping := fixture.artifacts["rev-mapping"]
 	detail := fixture.mappings[mapping.Revision]
@@ -1374,6 +1498,7 @@ func repeatedTargetFixture() *artifactTestSnapshot {
 // TestMappingSchemaLookupsScaleWithDistinctSchemas verifies each request looks up each distinct schema once despite
 // maximum-length repeated transformation references.
 func TestMappingSchemaLookupsScaleWithDistinctSchemas(t *testing.T) {
+	// Reset counters per request so cached metadata cannot leak between requests or scale with repeated transformation count.
 	fixture := repeatedTargetFixture()
 	snapshot := &schemaLookupSnapshot{Snapshot: fixture}
 	server := mappingRegressionServer(snapshot)
@@ -1397,6 +1522,7 @@ type fallbackSchemaLookupSnapshot struct {
 
 // ReleaseArtifact records schema-only lookups and delegates all selected artifact reads.
 func (s *fallbackSchemaLookupSnapshot) ReleaseArtifact(ctx context.Context, version, kind, artifactType string) (model.Artifact, error) {
+	// Instrument schema reads only while preserving ordinary artifact selection behavior for mapping content.
 	if kind == "schema" {
 		s.lookups[artifactType]++
 	}
@@ -1406,6 +1532,7 @@ func (s *fallbackSchemaLookupSnapshot) ReleaseArtifact(ctx context.Context, vers
 // TestMappingSchemaLookupCachePreservesFallbackAndValidation verifies fallback lookup deduplication retains ordered
 // metadata and rejects a late revision mismatch against cached state.
 func TestMappingSchemaLookupCachePreservesFallbackAndValidation(t *testing.T) {
+	// Omit the metadata-only capability to exercise full-artifact fallback with the same distinct-schema cache expectations.
 	fixture := repeatedTargetFixture()
 	snapshot := &fallbackSchemaLookupSnapshot{Snapshot: fixture, lookups: make(map[string]int)}
 	server := mappingRegressionServer(snapshot)
@@ -1431,8 +1558,10 @@ func TestMappingSchemaLookupCachePreservesFallbackAndValidation(t *testing.T) {
 	require.Equal(t, map[string]int{"incoming": 1, "device": 1, "located-in": 1}, snapshot.lookups)
 }
 
-// TestMappingCachedSourceStillValidatesTargetClassification verifies a cached source schema cannot bypass canonical target classification when reused as a target.
+// TestMappingCachedSourceStillValidatesTargetClassification verifies a cached source schema cannot bypass canonical
+// target classification when reused as a target.
 func TestMappingCachedSourceStillValidatesTargetClassification(t *testing.T) {
+	// Reuse a source-record schema as a target so cache hits must still enforce canonical target classification.
 	fixture := mappingFixture()
 	schema := fixture.selections["schema/device"]
 	schema.SchemaClass = new("source-record")
@@ -1452,6 +1581,7 @@ type programReadSnapshot struct {
 
 // Resources supplies metadata-only resources to emulate PostgreSQL list queries.
 func (s *programReadSnapshot) Resources(ctx context.Context, revision string) ([]model.Resource, error) {
+	// Strip content from the delegated metadata slice so package assembly must perform explicit named program reads.
 	resources, err := s.Snapshot.Resources(ctx, revision)
 	for index := range resources {
 		resources[index].Bytes = nil
@@ -1461,6 +1591,7 @@ func (s *programReadSnapshot) Resources(ctx context.Context, revision string) ([
 
 // Resource counts named content loads and rejects ancillary resources that packages MUST NOT embed.
 func (s *programReadSnapshot) Resource(ctx context.Context, revision, name string) (model.Resource, error) {
+	// Record each named content load and fail if assembly requests anything other than a program resource.
 	s.reads[name]++
 	resource, err := s.Snapshot.Resource(ctx, revision, name)
 	if err == nil && resource.Role != "program" {
@@ -1469,8 +1600,10 @@ func (s *programReadSnapshot) Resource(ctx context.Context, revision, name strin
 	return resource, err
 }
 
-// TestMappingAncillaryResourcesStayMetadataOnly verifies large ancillary resources retain metadata but packages load only unique referenced programs once.
+// TestMappingAncillaryResourcesStayMetadataOnly verifies large ancillary resources retain metadata but packages
+// load only unique referenced programs once.
 func TestMappingAncillaryResourcesStayMetadataOnly(t *testing.T) {
+	// Attach several large ancillary resources to detect accidental content loading despite small embedded program sets.
 	fixture := multiMappingFixture()
 	data := bytes.Repeat([]byte{0xff}, 16<<20)
 	for _, name := range []string{"lookup-a.bin", "lookup-b.bin", "lookup-c.bin"} {
@@ -1486,6 +1619,8 @@ func TestMappingAncillaryResourcesStayMetadataOnly(t *testing.T) {
 	metadata := mappingJSON(t, serveArtifactRequest(server, http.MethodGet, mappingBase))
 	require.Len(t, metadata["resources"], 5)
 	require.Empty(t, snapshot.reads)
+
+	// Reset counters for each package route and require one load per distinct referenced program only.
 	for _, path := range []string{mappingBase + "/package", candidateBase + "/packages?sourceMappingArtifactType=device-mapping"} {
 		snapshot.reads = make(map[string]int)
 		body := mappingJSON(t, serveArtifactRequest(server, http.MethodGet, path))
@@ -1508,25 +1643,38 @@ func TestMappingAncillaryResourcesStayMetadataOnly(t *testing.T) {
 // TestMappingProgramBindingsStillRejectInvalidResources verifies nonprogram bindings, unused programs, and malformed
 // ancillary roles reject both metadata and package responses.
 func TestMappingProgramBindingsStillRejectInvalidResources(t *testing.T) {
+	// Isolate nonprogram bindings, unused programs, and malformed ancillary roles against fresh consistent closures.
 	for _, test := range []struct {
 		name   string
 		mutate func(*artifactTestSnapshot)
 	}{
-		{"condition binds non-program", func(f *artifactTestSnapshot) { f.resources["rev-mapping"][0].Role = "metadata" }},
-		{"transformation binds non-program", func(f *artifactTestSnapshot) { f.resources["rev-mapping"][1].Role = "metadata" }},
-		{"unreferenced program", func(f *artifactTestSnapshot) {
-			resource := f.resources["rev-mapping"][0]
-			resource.Name = "extra.bin"
-			f.resources["rev-mapping"] = append(f.resources["rev-mapping"], resource)
-		}},
-		{"invalid ancillary role", func(f *artifactTestSnapshot) {
-			f.resources["rev-mapping"] = append(f.resources["rev-mapping"], model.Resource{
-				ArtifactRevision: "rev-mapping",
-				Name:             "lookup.bin",
-				Role:             "Invalid",
-				ByteDescriptor:   fixtureBytes(nil, "application/octet-stream"),
-			})
-		}},
+		{
+			"condition binds non-program",
+			func(f *artifactTestSnapshot) { f.resources["rev-mapping"][0].Role = "metadata" },
+		},
+		{
+			"transformation binds non-program",
+			func(f *artifactTestSnapshot) { f.resources["rev-mapping"][1].Role = "metadata" },
+		},
+		{
+			"unreferenced program",
+			func(f *artifactTestSnapshot) {
+				resource := f.resources["rev-mapping"][0]
+				resource.Name = "extra.bin"
+				f.resources["rev-mapping"] = append(f.resources["rev-mapping"], resource)
+			},
+		},
+		{
+			"invalid ancillary role",
+			func(f *artifactTestSnapshot) {
+				f.resources["rev-mapping"] = append(f.resources["rev-mapping"], model.Resource{
+					ArtifactRevision: "rev-mapping",
+					Name:             "lookup.bin",
+					Role:             "Invalid",
+					ByteDescriptor:   fixtureBytes(nil, "application/octet-stream"),
+				})
+			},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := multiMappingFixture()
@@ -1549,6 +1697,7 @@ type selectedReleaseErrorSnapshot struct {
 
 // Release returns a configured selected-version failure or delegates ordinary fixture lookup.
 func (s selectedReleaseErrorSnapshot) Release(ctx context.Context, version string) (model.Release, error) {
+	// Fail only configured selected versions while preserving ordinary current-release resolution.
 	if err := s.errors[version]; err != nil {
 		return model.Release{}, err
 	}
@@ -1558,15 +1707,34 @@ func (s selectedReleaseErrorSnapshot) Release(ctx context.Context, version strin
 // TestMappingRoutesDistinguishReleaseAndItemFailures verifies unknown/inactive releases, storage failures, and missing
 // items produce distinct codes and safely resolved GET/HEAD headers.
 func TestMappingRoutesDistinguishReleaseAndItemFailures(t *testing.T) {
+	// Inject selected-release absence or operational failure before testing missing items within a valid release.
 	for _, test := range []struct {
 		name, version string
 		err           error
 		status        int
 		code          string
 	}{
-		{"unknown release", "9.0.0", postgres.ErrNotFound, http.StatusNotFound, "release-not-found"},
-		{"inactive release", "1.1.0", postgres.ErrNotFound, http.StatusNotFound, "release-not-found"},
-		{"database failure", "1.1.0", errors.New("read failed"), http.StatusServiceUnavailable, "registry-unavailable"},
+		{
+			"unknown release",
+			"9.0.0",
+			postgres.ErrNotFound,
+			http.StatusNotFound,
+			"release-not-found",
+		},
+		{
+			"inactive release",
+			"1.1.0",
+			postgres.ErrNotFound,
+			http.StatusNotFound,
+			"release-not-found",
+		},
+		{
+			"database failure",
+			"1.1.0",
+			errors.New("read failed"),
+			http.StatusServiceUnavailable,
+			"registry-unavailable",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := multiMappingFixture()
@@ -1593,6 +1761,8 @@ func TestMappingRoutesDistinguishReleaseAndItemFailures(t *testing.T) {
 			}
 		})
 	}
+
+	// Once release selection succeeds, item-specific absence retains the selected version rather than discarding it.
 	server := artifactTestServer(multiMappingFixture())
 	for _, test := range []struct{ path, code string }{
 		{mappingBase + "-missing", "artifact-not-in-release"},

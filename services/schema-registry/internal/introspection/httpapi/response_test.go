@@ -16,8 +16,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestWriteRepresentationEncodesGzipAndSuppressesHeadBody verifies gzip integrity headers and HEAD parity for encoded length and validators without a body.
+// TestWriteRepresentationEncodesGzipAndSuppressesHeadBody verifies gzip integrity headers and HEAD parity
+// for encoded length and validators without a body.
 func TestWriteRepresentationEncodesGzipAndSuppressesHeadBody(t *testing.T) {
+	// Build gzip from exact identity bytes while retaining their separate resource integrity digest.
 	identity := []byte(`{"ok":true}`)
 	digestSum := sha256.Sum256(identity)
 	digest := "sha-256:" + hex.EncodeToString(digestSum[:])
@@ -40,6 +42,7 @@ func TestWriteRepresentationEncodesGzipAndSuppressesHeadBody(t *testing.T) {
 	assert.NotEmpty(t, response.Header().Get("ETag"))
 	assert.Equal(t, strconv.Itoa(response.Body.Len()), response.Header().Get("Content-Length"))
 
+	// Decode the selected representation before comparing HEAD with a matching gzip GET baseline.
 	plain, err := decompress(response.Body.Bytes())
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"ok":true}`, string(plain))
@@ -67,8 +70,10 @@ func TestWriteRepresentationEncodesGzipAndSuppressesHeadBody(t *testing.T) {
 	assert.Equal(t, get.Header().Get("ETag"), head.Header().Get("ETag"))
 }
 
-// TestWriteRepresentationReturnsBodyless406ForForbiddenCodings verifies explicit exclusion of supported codings returns no content or coding metadata.
+// TestWriteRepresentationReturnsBodyless406ForForbiddenCodings verifies explicit exclusion of supported codings
+// returns no content or coding metadata.
 func TestWriteRepresentationReturnsBodyless406ForForbiddenCodings(t *testing.T) {
+	// Exclude both supported codings and require a bodyless error without successful representation metadata.
 	response := httptest.NewRecorder()
 	err := WriteRepresentation(response, Representation{
 		Status:       http.StatusOK,
@@ -85,8 +90,10 @@ func TestWriteRepresentationReturnsBodyless406ForForbiddenCodings(t *testing.T) 
 	assert.Empty(t, response.Header().Get("Vary"))
 }
 
-// TestWriteRepresentationDoesNotCommitAfterClientCancellation verifies canceled encoding returns context.Canceled without setting headers or writing content.
+// TestWriteRepresentationDoesNotCommitAfterClientCancellation verifies canceled encoding returns context.Canceled
+// without setting headers or writing content.
 func TestWriteRepresentationDoesNotCommitAfterClientCancellation(t *testing.T) {
+	// Cancel before encoding so the writer must remain untouched and available for a replacement error response.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	response := httptest.NewRecorder()
@@ -99,13 +106,17 @@ func TestWriteRepresentationDoesNotCommitAfterClientCancellation(t *testing.T) {
 		Context:      ctx,
 	})
 	require.ErrorIs(t, err, context.Canceled)
+
+	// The recorder's default status is not proof of commitment; empty headers and body establish no response was written.
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.Empty(t, response.Header())
 	assert.Empty(t, response.Body.String())
 }
 
-// TestWriteRepresentationStopsOnClientDisconnect verifies a real transport disconnect cancels in-progress compression within the test deadline.
+// TestWriteRepresentationStopsOnClientDisconnect verifies a real transport disconnect cancels in-progress compression
+// within the test deadline.
 func TestWriteRepresentationStopsOnClientDisconnect(t *testing.T) {
+	// Start a large gzip representation on a real transport and signal handler entry before closing the client connection.
 	body := bytes.Repeat([]byte("x"), 16*1024*1024)
 	started := make(chan struct{})
 	finished := make(chan error, 1)
@@ -129,6 +140,7 @@ func TestWriteRepresentationStopsOnClientDisconnect(t *testing.T) {
 	<-started
 	require.NoError(t, connection.Close())
 
+	// Bound the wait for cancellation to stop representation work after the transport disappears.
 	select {
 	case err := <-finished:
 		require.ErrorIs(t, err, context.Canceled)
@@ -140,6 +152,7 @@ func TestWriteRepresentationStopsOnClientDisconnect(t *testing.T) {
 // TestValidatorsAreRepresentationSpecific verifies identity and gzip validators differ and conditional
 // matching accepts lists and wildcards, not malformed tags.
 func TestValidatorsAreRepresentationSpecific(t *testing.T) {
+	// Encode the same identity content in both supported forms before evaluating list and wildcard revalidation.
 	identity, err := EncodeRepresentation([]byte("body"), Identity)
 	require.NoError(t, err)
 	gzip, err := EncodeRepresentation([]byte("body"), Gzip)
@@ -153,6 +166,7 @@ func TestValidatorsAreRepresentationSpecific(t *testing.T) {
 // TestETagUsesSelectedRepresentationAndExactIdentityDigest verifies valid stored identity digests
 // remain validators while gzip and changed catalog evidence produce different tags.
 func TestETagUsesSelectedRepresentationAndExactIdentityDigest(t *testing.T) {
+	// Compare stored identity digest reuse with compressed-byte hashing and catalog-dependent redirect validators.
 	identity := []byte(`{"items":[],"nextCursor":"opaque"}`)
 	gzip, err := EncodeRepresentation(identity, Gzip)
 	require.NoError(t, err)
@@ -166,8 +180,10 @@ func TestETagUsesSelectedRepresentationAndExactIdentityDigest(t *testing.T) {
 	assert.NotEqual(t, RedirectETag("/v1/releases/1.0.0", []byte("first")), RedirectETag("/v1/releases/1.0.0", []byte("second")))
 }
 
-// TestWriteRepresentationAppliesConditionalResponse verifies unchanged selected content returns bodyless 304 while updating current-version headers and omitting content length.
+// TestWriteRepresentationAppliesConditionalResponse verifies unchanged selected content returns bodiless 304 while
+// updating current-version headers and omitting content length.
 func TestWriteRepresentationAppliesConditionalResponse(t *testing.T) {
+	// Capture a gzip validator, then reuse identical selected bytes after the current pointer's version changes.
 	body := []byte(`{"items":[],"nextCursor":"stable-cursor"}`)
 	first := httptest.NewRecorder()
 	require.NoError(t, WriteRepresentation(first, Representation{
@@ -179,6 +195,7 @@ func TestWriteRepresentationAppliesConditionalResponse(t *testing.T) {
 		AcceptCoding: "gzip",
 	}))
 
+	// The validator follows representation bytes, while version headers may reflect a newer resolved request snapshot.
 	conditional := httptest.NewRecorder()
 	require.NoError(t, WriteRepresentation(conditional, Representation{
 		Status:       http.StatusOK,
@@ -200,8 +217,10 @@ func TestWriteRepresentationAppliesConditionalResponse(t *testing.T) {
 	assert.Empty(t, conditional.Header().Get("Content-Length"))
 }
 
-// TestIfNoneMatchAcceptsListsWildcardsAndRejectsMalformedTags verifies weak comparison works within lists and malformed quoting never matches.
+// TestIfNoneMatchAcceptsListsWildcardsAndRejectsMalformedTags verifies weak comparison works within lists and
+// malformed quoting never matches.
 func TestIfNoneMatchAcceptsListsWildcardsAndRejectsMalformedTags(t *testing.T) {
+	// Require syntactically valid quoted tags even when using weak comparison for safe-method revalidation.
 	tag := `"sha-256:abc"`
 	assert.True(t, MatchesIfNoneMatch(`"other", W/`+tag, tag))
 	assert.True(t, MatchesIfNoneMatch("*", tag))
@@ -209,15 +228,19 @@ func TestIfNoneMatchAcceptsListsWildcardsAndRejectsMalformedTags(t *testing.T) {
 	assert.False(t, MatchesIfNoneMatch(`"unterminated`, tag))
 }
 
-// TestRelativeLinkIsServerOwnedAndEscapesEachSegmentOnce verifies slashes, percent sequences, and Unicode remain escaped data inside server-owned path segments.
+// TestRelativeLinkIsServerOwnedAndEscapesEachSegmentOnce verifies slashes, percent sequences, and Unicode remain
+// escaped data inside server-owned path segments.
 func TestRelativeLinkIsServerOwnedAndEscapesEachSegmentOnce(t *testing.T) {
+	// Treat slashes and existing percent text as segment data, including each UTF-8 byte of Unicode input.
 	link, err := RelativeLink("v1", "releases", "1.0.0", "resources", "name/%2f/%2e/✓")
 	require.NoError(t, err)
 	assert.Equal(t, "/v1/releases/1.0.0/resources/name%2F%252f%2F%252e%2F%E2%9C%93", link)
 }
 
-// TestRelativeLinkRejectsUnsafeSegments verifies empty, traversal, and Unicode-control-containing segments cannot become response links.
+// TestRelativeLinkRejectsUnsafeSegments verifies empty, traversal, and Unicode-control-containing segments cannot
+// become response links.
 func TestRelativeLinkRejectsUnsafeSegments(t *testing.T) {
+	// Reject empty identities, traversal markers, and control characters before a response link can be produced.
 	for _, segment := range []string{"", ".", "..", "name\r\nLocation: https://invalid", "name\u0085"} {
 		_, err := RelativeLink("v1", segment)
 		assert.ErrorIs(t, err, ErrUnsafeResponseMetadata)
@@ -227,6 +250,7 @@ func TestRelativeLinkRejectsUnsafeSegments(t *testing.T) {
 // TestWriteRedirectIsConditionalAndDoesNotUseRequestAuthority verifies relative redirect targets,
 // version metadata, and bodyless revalidation without request-derived authority.
 func TestWriteRedirectIsConditionalAndDoesNotUseRequestAuthority(t *testing.T) {
+	// Build a server-owned relative destination and capture its catalog-bound redirect validator.
 	location, err := RelativeLink("v1", "releases", "1.0.0")
 	require.NoError(t, err)
 	response := httptest.NewRecorder()
@@ -242,6 +266,7 @@ func TestWriteRedirectIsConditionalAndDoesNotUseRequestAuthority(t *testing.T) {
 	assert.Equal(t, "1.0.0", response.Header().Get("Selected-Schema-Version"))
 	assert.Empty(t, response.Body.String())
 
+	// Revalidation omits Location and body while still reporting the request's newly resolved current version.
 	conditional := httptest.NewRecorder()
 	require.NoError(t, WriteRedirect(conditional, Redirect{
 		Location:     location,
@@ -257,6 +282,7 @@ func TestWriteRedirectIsConditionalAndDoesNotUseRequestAuthority(t *testing.T) {
 
 // TestWriteRepresentationDoesNotCommitOnLateFailure verifies injected header text fails without headers or partial success bodies.
 func TestWriteRepresentationDoesNotCommitOnLateFailure(t *testing.T) {
+	// Inject header-breaking media metadata into an otherwise successful representation and require an untouched writer.
 	response := httptest.NewRecorder()
 	err := WriteRepresentation(response, Representation{
 		Status:    http.StatusOK,
@@ -269,8 +295,10 @@ func TestWriteRepresentationDoesNotCommitOnLateFailure(t *testing.T) {
 	assert.Empty(t, response.Body.String())
 }
 
-// TestWriteRedirectRejectsUnsafeLocationWithoutCommitting verifies header injection, authority references, and backslash targets fail without response commitment.
+// TestWriteRedirectRejectsUnsafeLocationWithoutCommitting verifies header injection, authority references,
+// and backslash targets fail without response commitment.
 func TestWriteRedirectRejectsUnsafeLocationWithoutCommitting(t *testing.T) {
+	// Exercise header injection and authority-like destination forms without allowing partial redirect headers to escape.
 	for _, location := range []string{
 		"/v1/releases/1.0.0\r\nLocation: https://invalid",
 		"//attacker.example/path",
@@ -284,8 +312,10 @@ func TestWriteRedirectRejectsUnsafeLocationWithoutCommitting(t *testing.T) {
 	}
 }
 
-// TestWriteRepresentationRejectsBodyForbiddenStatus verifies a body-bearing representation cannot use a no-content status or commit metadata.
+// TestWriteRepresentationRejectsBodyForbiddenStatus verifies a body-bearing representation cannot use a no-content
+// status or commit metadata.
 func TestWriteRepresentationRejectsBodyForbiddenStatus(t *testing.T) {
+	// Pair content with a no-content status so validation must fail before publishing metadata or bytes.
 	response := httptest.NewRecorder()
 	err := WriteRepresentation(response, Representation{
 		Status:    http.StatusNoContent,
@@ -298,8 +328,9 @@ func TestWriteRepresentationRejectsBodyForbiddenStatus(t *testing.T) {
 	assert.Empty(t, response.Body.String())
 }
 
-// TestRepresentationRejectsInvalidMediaAndMethod verifies malformed media types and nonread methods fail response validation.
+// TestRepresentationRejectsInvalidMediaAndMethod verifies malformed media types and non-read methods fail response validation.
 func TestRepresentationRejectsInvalidMediaAndMethod(t *testing.T) {
+	// Isolate media syntax and method validation using otherwise body-capable success metadata.
 	for _, test := range []struct{ mediaType, method string }{
 		{mediaType: "invalid media type", method: http.MethodGet},
 		{mediaType: "application/json", method: http.MethodPost},
