@@ -21,6 +21,7 @@ const testVersion = "1.2.3"
 
 // testBytes supplies exact content integrity metadata for shared representation fixtures.
 func testBytes(content []byte, mediaType string) model.ByteDescriptor {
+	// Provide byte-backed builder metadata; these unit fixtures do not enforce the production digest spelling contract.
 	return model.ByteDescriptor{
 		MediaType: mediaType,
 		Digest:    fmt.Sprintf("sha256:%x", sha256.Sum256(content)),
@@ -31,6 +32,7 @@ func testBytes(content []byte, mediaType string) model.ByteDescriptor {
 
 // testPackage supplies complete mapping metadata, schema documents, shared program bindings, and target stores for builder assertions.
 func testPackage(program []byte) model.SourceMappingPackage {
+	// Combine boolean and precision-sensitive schema documents with distinct source and target identities.
 	sourceClass, targetClass, targetVersion := "source-record", "entity-type", testVersion
 	source := model.Descriptor{Artifact: model.Artifact{
 		Revision: "rev-source", Kind: "schema", Type: "incoming", CreatedUnderSchemaVersion: "1.0.0",
@@ -44,24 +46,38 @@ func testPackage(program []byte) model.SourceMappingPackage {
 		Payload:    testBytes([]byte(` { "type": "object", "title": "device <&> 世界", "minimum": 9007199254740993 } `), "application/schema+json"),
 		Extensions: []byte(`{"publisher":{"name":"target","enabled":true}}`),
 	}}
-	condition := model.Resource{ArtifactRevision: "rev-mapping", Name: "condition.bin", Role: "program", ByteDescriptor: testBytes([]byte{0, 0xff, 0x80}, "application/octet-stream")}
-	transformation := model.Resource{ArtifactRevision: "rev-mapping", Name: "transform.bin", Role: "program", ByteDescriptor: testBytes(program, "application/octet-stream")}
+
+	// Include opaque shared programs and a large metadata-only ancillary resource that packages must not embed.
+	condition := model.Resource{
+		ArtifactRevision: "rev-mapping",
+		Name:             "condition.bin",
+		Role:             "program",
+		ByteDescriptor:   testBytes([]byte{0, 0xff, 0x80}, "application/octet-stream"),
+	}
+	transformation := model.Resource{
+		ArtifactRevision: "rev-mapping",
+		Name:             "transform.bin",
+		Role:             "program",
+		ByteDescriptor:   testBytes(program, "application/octet-stream"),
+	}
 	ancillary := model.Resource{
 		ArtifactRevision: "rev-mapping",
 		Name:             "ancillary.bin",
 		Role:             "attachment",
-		ByteDescriptor: model.ByteDescriptor{
-			MediaType: "application/octet-stream",
-			Digest:    "sha256:metadata-only",
-			Size:      16 << 20,
-		},
+		MediaType:        "application/octet-stream",
+		Digest:           "sha256:metadata-only",
+		Size:             16 << 20,
 	}
 	mapping := model.Descriptor{
 		Artifact: model.Artifact{
-			Revision: "rev-mapping", Kind: "source-mapping", Type: "device-mapping", CreatedUnderSchemaVersion: "1.0.0",
-			TargetSchemaVersion: &targetVersion, CanonicalURI: "https://example.test/device-mapping",
-			Payload:    testBytes([]byte(`{"formatVersion":1}`), "application/json"),
-			Extensions: []byte(`{"publisher":"mapping <&> 世界","number":9007199254740993}`),
+			Revision:                  "rev-mapping",
+			Kind:                      "source-mapping",
+			Type:                      "device-mapping",
+			CreatedUnderSchemaVersion: "1.0.0",
+			TargetSchemaVersion:       &targetVersion,
+			CanonicalURI:              "https://example.test/device-mapping",
+			Payload:                   testBytes([]byte(`{"formatVersion":1}`), "application/json"),
+			Extensions:                []byte(`{"publisher":"mapping <&> 世界","number":9007199254740993}`),
 		},
 		Resources: []model.Resource{condition, transformation, ancillary},
 		Dependencies: []model.Dependency{
@@ -70,21 +86,33 @@ func testPackage(program []byte) model.SourceMappingPackage {
 		},
 		SourceArtifactType: "incoming",
 	}
+	// Supply an already-resolved package closure; builder tests do not repeat service-level dependency or target-class validation.
 	return model.SourceMappingPackage{
 		Mapping: mapping,
 		Detail: model.SourceMappingDetail{
-			SchemaVersion: testVersion, MappingRevision: "rev-mapping", SourceArtifactType: "incoming", SourceRevision: "rev-source",
-			TargetSchemaVersion: testVersion, ExecutionProfile: "opaque-profile", EngineLanguage: "opaque-language", EngineLanguageVersion: "2026",
-			Condition: &model.ProgramBinding{ProgramName: condition.Name, ProgramDigest: condition.Digest},
+			SchemaVersion:         testVersion,
+			MappingRevision:       "rev-mapping",
+			SourceArtifactType:    "incoming",
+			SourceRevision:        "rev-source",
+			TargetSchemaVersion:   testVersion,
+			ExecutionProfile:      "opaque-profile",
+			EngineLanguage:        "opaque-language",
+			EngineLanguageVersion: "2026",
+			Condition: &model.ProgramBinding{
+				ProgramName:   condition.Name,
+				ProgramDigest: condition.Digest,
+			},
 			Transformations: []model.SourceMappingTransformation{
 				{
-					ProgramBinding:     model.ProgramBinding{ProgramName: transformation.Name, ProgramDigest: transformation.Digest},
+					ProgramName:        transformation.Name,
+					ProgramDigest:      transformation.Digest,
 					TargetArtifactType: "device",
 					TargetRevision:     "rev-target",
 					Cardinality:        "one",
 				},
 				{
-					ProgramBinding:     model.ProgramBinding{ProgramName: transformation.Name, ProgramDigest: transformation.Digest},
+					ProgramName:        transformation.Name,
+					ProgramDigest:      transformation.Digest,
 					TargetArtifactType: "incoming",
 					TargetRevision:     "rev-source",
 					Cardinality:        "many",
@@ -103,6 +131,7 @@ func testPackage(program []byte) model.SourceMappingPackage {
 // testJSON serializes fixture or response models and fails the caller on unexpected encoding errors.
 func testJSON(t testing.TB, value any) []byte {
 	t.Helper()
+	// Capture deterministic wire bytes for baseline comparisons while reporting serialization errors at the calling test.
 	encoded, err := json.Marshal(value)
 	require.NoError(t, err)
 	return encoded
@@ -111,6 +140,7 @@ func testJSON(t testing.TB, value any) []byte {
 // requireJSONKeys verifies the wire object contains exactly the expected contract fields.
 func requireJSONKeys(t testing.TB, value any, keys ...string) {
 	t.Helper()
+	// Inspect the serialized object so omission tags and embedded fields participate in the exact contract assertion.
 	var fields map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(testJSON(t, value), &fields))
 	actual := make([]string, 0, len(fields))
@@ -122,6 +152,7 @@ func requireJSONKeys(t testing.TB, value any, keys ...string) {
 
 // TestBuildDescriptor verifies complete artifact, resource, dependency, extension, and release-dependent link metadata in the shared wire model.
 func TestBuildDescriptor(t *testing.T) {
+	// Cross artifact kind with immutable and release-selected contexts while saving input bytes to detect mutation.
 	for _, kind := range []string{"schema", "source-mapping", "context"} {
 		for _, version := range []string{"", testVersion} {
 			t.Run(kind+"/"+version, func(t *testing.T) {
@@ -190,6 +221,7 @@ func TestBuildDescriptor(t *testing.T) {
 					},
 				}
 
+				// Adapt expected self, dependency, and specialized links only when the descriptor has a selected release.
 				if version != "" {
 					expected.Links["self"] = "/v1/releases/1.2.3/artifacts/" + kind + "/device-mapping"
 					expected.Dependencies[0].Href = "/v1/releases/1.2.3/artifacts/schema/incoming"
@@ -206,6 +238,7 @@ func TestBuildDescriptor(t *testing.T) {
 					}
 				}
 
+				// Compare both Go values and wire bytes, then prove building left the source model unchanged.
 				require.Equal(t, expected, got)
 				require.Equal(t, testJSON(t, expected), testJSON(t, got))
 				require.Equal(t, before, testJSON(t, value), "descriptor building must not mutate its input")
@@ -216,6 +249,7 @@ func TestBuildDescriptor(t *testing.T) {
 
 // TestBuildDescriptorEmptyCollectionsAndOptionalFields verifies absent optional metadata is omitted while empty relationship collections remain JSON arrays.
 func TestBuildDescriptorEmptyCollectionsAndOptionalFields(t *testing.T) {
+	// Build zero-value metadata to check explicit relationship arrays and omitted optional fields independently.
 	got := BuildDescriptor(model.Descriptor{}, "")
 	require.NotNil(t, got.Resources)
 	require.Empty(t, got.Resources)
@@ -230,6 +264,7 @@ func TestBuildDescriptorEmptyCollectionsAndOptionalFields(t *testing.T) {
 
 // TestBuildMappingAndPackagePreserveCompleteContract verifies enriched mapping fields, ordered transformations, embedded schemas, opaque Base64 programs, and target stores.
 func TestBuildMappingAndPackagePreserveCompleteContract(t *testing.T) {
+	// Preserve an input baseline before building metadata with ordered, shared program bindings.
 	value := testPackage([]byte{0, 0xff, 0x80, 0x7f})
 	before := testJSON(t, value)
 	mapping := BuildMapping(model.SourceMapping{Descriptor: value.Mapping, Detail: value.Detail}, testVersion)
@@ -284,6 +319,7 @@ func TestBuildMappingAndPackagePreserveCompleteContract(t *testing.T) {
 		},
 	}, mapping.Programs.Transformations)
 
+	// Build the embedded package from the same closure and retain its complete mapping metadata unchanged.
 	body, err := BuildMappingPackage(value, testVersion)
 	require.NoError(t, err)
 	require.Equal(t, testVersion, body.SchemaVersion)
@@ -295,6 +331,7 @@ func TestBuildMappingAndPackagePreserveCompleteContract(t *testing.T) {
 	}, body.Links)
 	require.Len(t, body.Programs, 2, "the already-deduplicated shared transformation appears once")
 
+	// Round-trip each embedded program and verify content metadata without including ancillary resource bytes.
 	for index, expected := range value.Programs {
 		got := body.Programs[index]
 		require.Equal(t, v1.SourceMappingProgramContent{
@@ -320,6 +357,7 @@ func TestBuildMappingAndPackagePreserveCompleteContract(t *testing.T) {
 	require.Less(t, len(testJSON(t, body)), 16<<10)
 	require.Equal(t, before, testJSON(t, value))
 
+	// Assert exact nested wire keys so missing fields and unintended metadata exposure both fail the test.
 	requireJSONKeys(t, body, "schemaVersion", "mapping", "programs", "schemas", "targetStores", "links")
 	requireJSONKeys(t, mapping, "schemaVersion", "kind", "artifactType", "artifactRevision", "createdUnderSchemaVersion", "targetSchemaVersion", "canonicalUri", "payload", "resources", "dependencies", "extensions", "links", "sourceSchema", "engine", "programs")
 	requireJSONKeys(t, body.Schemas[0].Metadata, "schemaVersion", "kind", "artifactType", "artifactRevision", "createdUnderSchemaVersion", "schemaClass", "canonicalUri", "payload", "resources", "dependencies", "extensions", "links")
@@ -336,6 +374,7 @@ func TestBuildMappingAndPackagePreserveCompleteContract(t *testing.T) {
 
 // TestBuildMappingWithoutConditionOrStores verifies absent conditions and empty placement sets preserve their intended optional and collection shapes.
 func TestBuildMappingWithoutConditionOrStores(t *testing.T) {
+	// Remove optional condition content and placements while retaining a valid transformation program closure.
 	value := testPackage(nil)
 	value.Detail.Condition = nil
 	value.Programs = value.Programs[1:]
@@ -348,6 +387,7 @@ func TestBuildMappingWithoutConditionOrStores(t *testing.T) {
 	require.Empty(t, body.TargetStores)
 	require.Contains(t, string(testJSON(t, body)), `"targetStores":[]`)
 
+	// Metadata building preserves an explicit empty transformations array independently of package completeness rules.
 	value.Detail.Transformations = nil
 	mapping := BuildMapping(model.SourceMapping{Descriptor: value.Mapping, Detail: value.Detail}, testVersion)
 	require.NotNil(t, mapping.Programs.Transformations)
@@ -358,6 +398,7 @@ func TestBuildMappingWithoutConditionOrStores(t *testing.T) {
 // TestMappingPackageContent verifies Base64 padding, boolean schemas, Unicode escaping, and precision-sensitive numeric literals.
 // Building preserves raw document bytes and leaves input models unchanged.
 func TestMappingPackageContent(t *testing.T) {
+	// Cross Base64 padding boundaries with boolean, Unicode, whitespace, and precision-sensitive JSON documents.
 	documents := []struct {
 		name string
 		raw  string
@@ -380,6 +421,7 @@ func TestMappingPackageContent(t *testing.T) {
 				require.Equal(t, base64.StdEncoding.EncodedLen(length), len(body.Programs[1].Content))
 				require.Equal(t, base64.StdEncoding.EncodeToString(value.Programs[1].Bytes), body.Programs[1].Content)
 				require.Equal(t, document.raw, string(body.Schemas[1].Document), "building preserves exact raw document bytes")
+				// Serialization may normalize JSON whitespace and escaping, but building preserves raw input documents and domain models.
 				var decoded struct {
 					Schemas []struct{ Document json.RawMessage }
 				}
@@ -393,32 +435,90 @@ func TestMappingPackageContent(t *testing.T) {
 
 // TestMappingPackageRejectsInvalidContent verifies absent content, invalid JSON, and mismatched program sizes fail representation validation.
 func TestMappingPackageRejectsInvalidContent(t *testing.T) {
+	// Isolate missing closure members, malformed JSON, and impossible program sizes against fresh complete fixtures.
 	tests := []struct {
 		name   string
 		change func(*model.SourceMappingPackage)
 		want   error
 	}{
-		{"zero-value", func(value *model.SourceMappingPackage) { *value = model.SourceMappingPackage{} }, ErrInvalid},
-		{"nil-schemas", func(value *model.SourceMappingPackage) { value.Schemas = nil }, ErrInvalid},
-		{"empty-schemas", func(value *model.SourceMappingPackage) { value.Schemas = []model.Descriptor{} }, ErrInvalid},
-		{"nil-programs", func(value *model.SourceMappingPackage) { value.Programs = nil }, ErrInvalid},
-		{"empty-programs", func(value *model.SourceMappingPackage) { value.Programs = []model.Resource{} }, ErrInvalid},
-		{"nil-schema-bytes", func(value *model.SourceMappingPackage) { value.Schemas[0].Artifact.Payload.Bytes = nil }, ErrInvalid},
-		{"empty-schema-bytes", func(value *model.SourceMappingPackage) { value.Schemas[0].Artifact.Payload.Bytes = []byte{} }, ErrInvalid},
-		{"invalid-schema", func(value *model.SourceMappingPackage) { value.Schemas[0].Artifact.Payload.Bytes = []byte(`{"type":`) }, ErrInvalid},
-		{"trailing-schema-value", func(value *model.SourceMappingPackage) {
-			value.Schemas[0].Artifact.Payload.Bytes = []byte(`true false`)
-		}, ErrInvalid},
-		{"invalid-mapping-extensions", func(value *model.SourceMappingPackage) { value.Mapping.Artifact.Extensions = []byte(`{`) }, ErrInvalid},
-		{"invalid-schema-extensions", func(value *model.SourceMappingPackage) { value.Schemas[1].Artifact.Extensions = []byte(`undefined`) }, ErrInvalid},
-		{"negative-program-size", func(value *model.SourceMappingPackage) { value.Programs[1].Size = -1 }, ErrInvalid},
-		{"minimum-program-size", func(value *model.SourceMappingPackage) { value.Programs[1].Size = math.MinInt64 }, ErrInvalid},
-		{"maximum-program-size-mismatch", func(value *model.SourceMappingPackage) { value.Programs[1].Size = math.MaxInt64 }, ErrInvalid},
+		{
+			"zero-value",
+			func(value *model.SourceMappingPackage) { *value = model.SourceMappingPackage{} },
+			ErrInvalid,
+		},
+		{
+			"nil-schemas",
+			func(value *model.SourceMappingPackage) { value.Schemas = nil },
+			ErrInvalid,
+		},
+		{
+			"empty-schemas",
+			func(value *model.SourceMappingPackage) { value.Schemas = []model.Descriptor{} },
+			ErrInvalid,
+		},
+		{
+			"nil-programs",
+			func(value *model.SourceMappingPackage) { value.Programs = nil },
+			ErrInvalid,
+		},
+		{
+			"empty-programs",
+			func(value *model.SourceMappingPackage) { value.Programs = []model.Resource{} },
+			ErrInvalid,
+		},
+		{
+			"nil-schema-bytes",
+			func(value *model.SourceMappingPackage) { value.Schemas[0].Artifact.Payload.Bytes = nil },
+			ErrInvalid,
+		},
+		{
+			"empty-schema-bytes",
+			func(value *model.SourceMappingPackage) { value.Schemas[0].Artifact.Payload.Bytes = []byte{} },
+			ErrInvalid,
+		},
+		{
+			"invalid-schema",
+			func(value *model.SourceMappingPackage) { value.Schemas[0].Artifact.Payload.Bytes = []byte(`{"type":`) },
+			ErrInvalid,
+		},
+		{
+			"trailing-schema-value",
+			func(value *model.SourceMappingPackage) {
+				value.Schemas[0].Artifact.Payload.Bytes = []byte(`true false`)
+			},
+			ErrInvalid,
+		},
+		{
+			"invalid-mapping-extensions",
+			func(value *model.SourceMappingPackage) { value.Mapping.Artifact.Extensions = []byte(`{`) },
+			ErrInvalid,
+		},
+		{
+			"invalid-schema-extensions",
+			func(value *model.SourceMappingPackage) { value.Schemas[1].Artifact.Extensions = []byte(`undefined`) },
+			ErrInvalid,
+		},
+		{
+			"negative-program-size",
+			func(value *model.SourceMappingPackage) { value.Programs[1].Size = -1 },
+			ErrInvalid,
+		},
+		{
+			"minimum-program-size",
+			func(value *model.SourceMappingPackage) { value.Programs[1].Size = math.MinInt64 },
+			ErrInvalid,
+		},
+		{
+			"maximum-program-size-mismatch",
+			func(value *model.SourceMappingPackage) { value.Programs[1].Size = math.MaxInt64 },
+			ErrInvalid,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			value := testPackage([]byte{1, 2, 3})
 			test.change(&value)
+			// Every invalid input returns the stable cause and a zero package rather than a partially constructed response.
 			body, err := BuildMappingPackage(value, testVersion)
 			require.ErrorIs(t, err, test.want)
 			require.Equal(t, v1.SourceMappingPackage{}, body)
@@ -428,6 +528,7 @@ func TestMappingPackageRejectsInvalidContent(t *testing.T) {
 
 // TestBuildMappingPackageRejectsMismatchedProgramBytes verifies declared program sizes must match actual bytes before a package can encode.
 func TestBuildMappingPackageRejectsMismatchedProgramBytes(t *testing.T) {
+	// Vary declared size independently from actual bytes, including missing and unexpected nonempty content.
 	for _, test := range []struct {
 		name string
 		size int64
@@ -450,6 +551,7 @@ func TestBuildMappingPackageRejectsMismatchedProgramBytes(t *testing.T) {
 
 // TestBuildMappingPackageCopiesMutableJSON verifies response documents and extensions do not share mutable backing bytes with input models.
 func TestBuildMappingPackageCopiesMutableJSON(t *testing.T) {
+	// Build from a saved baseline, then mutate every response-owned mutable collection and copied document category.
 	value := testPackage([]byte{1, 2, 3})
 	before := testJSON(t, value)
 	body, err := BuildMappingPackage(value, testVersion)
@@ -465,11 +567,14 @@ func TestBuildMappingPackageCopiesMutableJSON(t *testing.T) {
 	body.TargetStores[0] = "changed"
 	body.Mapping.Links["self"] = "changed"
 	body.Links["self"] = "changed"
+
+	// No response mutation may reach domain input through shared backing storage or map identity.
 	require.Equal(t, before, testJSON(t, value), "output mutations must not change immutable domain inputs")
 }
 
 // TestBuildConcurrentImmutableInput verifies simultaneous builders yield stable results without mutating shared fixture state.
 func TestBuildConcurrentImmutableInput(t *testing.T) {
+	// Establish expected serialized output before parallel builders share the same immutable package input.
 	value := testPackage(bytes.Repeat([]byte{0, 0xff, 0x80}, 1024))
 	before := testJSON(t, value)
 	expected, err := BuildMappingPackage(value, testVersion)
@@ -491,5 +596,6 @@ func TestBuildConcurrentImmutableInput(t *testing.T) {
 			})
 		}
 	})
+	// The enclosing subtest joins its parallel children before checking the shared input baseline.
 	require.Equal(t, before, testJSON(t, value))
 }

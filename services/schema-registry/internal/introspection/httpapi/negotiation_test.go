@@ -8,6 +8,7 @@ import (
 
 // TestNegotiateMediaType verifies absent Accept defaults, quality and specificity precedence, wildcard matching, and rejection when no representation is acceptable.
 func TestNegotiateMediaType(t *testing.T) {
+	// Cross server offers with client defaults, exact exclusions, wildcard precedence, and malformed media or quality input.
 	available := []string{"application/json", "application/schema+json"}
 	cases := []struct {
 		name, accept, want string
@@ -30,6 +31,7 @@ func TestNegotiateMediaType(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
+			// Assert acceptance separately from the chosen media type, including the empty-offer case.
 			got, ok := NegotiateMediaType(test.accept, test.available...)
 			assert.Equal(t, test.want, got)
 			assert.Equal(t, test.ok, ok)

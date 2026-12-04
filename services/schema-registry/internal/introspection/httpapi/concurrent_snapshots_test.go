@@ -50,6 +50,7 @@ type controlledSnapshotReader struct {
 
 // Read counts the request's boundary entries and waits at a cancellation-aware barrier before exposing its assigned snapshot.
 func (r controlledSnapshotReader) Read(ctx context.Context, fn func(context.Context, release.Snapshot) error) error {
+	// Count this request's boundary and announce entry before waiting for the parent-controlled release barrier.
 	read := ctx.Value(controlledReadKey{}).(*controlledRead)
 	read.calls.Add(1)
 	select {
@@ -57,6 +58,7 @@ func (r controlledSnapshotReader) Read(ctx context.Context, fn func(context.Cont
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	// Cancellation must unblock callers even if the parent never opens the normal continuation barrier.
 	select {
 	case <-r.resume:
 	case <-ctx.Done():
@@ -70,9 +72,17 @@ func (r controlledSnapshotReader) Read(ctx context.Context, fn func(context.Cont
 // historical mapping content remains release-pinned. Each response must match its fixture's baseline and enter
 // exactly one read boundary.
 func TestConcurrentCurrentAndMappingReadsKeepIndependentSnapshots(t *testing.T) {
+	// Create immutable views with different current pointers but identical historical mapping release content.
 	first, second := multiMappingFixture(), multiMappingFixture()
-	second.current = model.CurrentState{SchemaVersion: "2.0.0", ActivationSequence: 2, SnapshotSequence: 2}
-	second.releases["2.0.0"] = model.Release{SchemaVersion: "2.0.0", ManifestDigest: fixtureBytes([]byte("second manifest"), "application/json").Digest}
+	second.current = model.CurrentState{
+		SchemaVersion:      "2.0.0",
+		ActivationSequence: 2,
+		SnapshotSequence:   2,
+	}
+	second.releases["2.0.0"] = model.Release{
+		SchemaVersion:  "2.0.0",
+		ManifestDigest: fixtureBytes([]byte("second manifest"), "application/json").Digest,
+	}
 	snapshots := []*artifactTestSnapshot{first, second}
 	before := [][]byte{snapshotContents(t, first), snapshotContents(t, second)}
 	paths := []string{
@@ -106,6 +116,7 @@ func TestConcurrentCurrentAndMappingReadsKeepIndependentSnapshots(t *testing.T) 
 		}
 	}
 
+	// Allocate one assigned snapshot and response collector per request before overlapping all read boundaries.
 	callers := len(paths) * len(snapshots)
 	entered, resume := make(chan struct{}, callers), make(chan struct{})
 	reader := controlledSnapshotReader{entered: entered, resume: resume}
@@ -163,6 +174,7 @@ func TestConcurrentCurrentAndMappingReadsKeepIndependentSnapshots(t *testing.T) 
 // snapshotContents serializes all repository fixture data for before-and-after mutation checks.
 func snapshotContents(t testing.TB, snapshot *artifactTestSnapshot) []byte {
 	t.Helper()
+	// Serialize every repository data family so in-place mutations are detectable beyond top-level map replacement.
 	value, err := json.Marshal([]any{
 		snapshot.current,
 		snapshot.releases,

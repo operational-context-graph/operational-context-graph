@@ -34,6 +34,7 @@ type artifactTestReader struct{ snapshot *artifactTestSnapshot }
 
 // Read exposes the fixture snapshot without opening a database transaction.
 func (r artifactTestReader) Read(ctx context.Context, fn func(context.Context, release.Snapshot) error) error {
+	// Preserve the caller's context while exposing controlled state without transaction or rollback simulation.
 	return fn(ctx, r.snapshot)
 }
 
@@ -57,15 +58,20 @@ type artifactTestSnapshot struct {
 }
 
 // CurrentState supplies the current pointer and immutable activation ceiling.
-func (s *artifactTestSnapshot) CurrentState() model.CurrentState { return s.current }
+func (s *artifactTestSnapshot) CurrentState() model.CurrentState {
+	// Return pointer and activation coordinates by value so readers cannot replace fixture state through this result.
+	return s.current
+}
 
 // CurrentRelease resolves the fixture's current version through the same visibility rules as selected releases.
 func (s *artifactTestSnapshot) CurrentRelease(ctx context.Context) (model.Release, error) {
+	// Resolve the fixture pointer through the same configured release map used by explicit lookups.
 	return s.Release(ctx, s.current.SchemaVersion)
 }
 
 // Release returns configured visible releases and hides absent versions behind ErrNotFound.
 func (s *artifactTestSnapshot) Release(_ context.Context, version string) (model.Release, error) {
+	// Use exact version membership as visibility evidence; this fixture does not model context cancellation.
 	value, ok := s.releases[version]
 	if !ok {
 		return model.Release{}, postgres.ErrNotFound
@@ -75,16 +81,19 @@ func (s *artifactTestSnapshot) Release(_ context.Context, version string) (model
 
 // ReleasesAt supplies an empty release collection outside artifact-route fixture concerns.
 func (*artifactTestSnapshot) ReleasesAt(context.Context, *int64, int64, int) ([]model.Release, error) {
+	// Satisfy the shared snapshot interface without modeling release paging or honoring its ignored arguments.
 	return nil, nil
 }
 
 // IsAncestor supplies no ancestry evidence because these fixtures do not support release comparisons.
 func (*artifactTestSnapshot) IsAncestor(context.Context, string, string) (bool, error) {
+	// Return no ancestry relationship regardless of endpoints; comparison behavior belongs to separate release fixtures.
 	return false, nil
 }
 
 // Artifact supplies immutable revision content or a controlled absence or integrity failure.
 func (s *artifactTestSnapshot) Artifact(_ context.Context, revision string) (model.Artifact, error) {
+	// Inject boundary failures before exact revision lookup; map absence stands in for unreachable content.
 	if s.artifactErr != nil {
 		return model.Artifact{}, s.artifactErr
 	}
@@ -97,6 +106,7 @@ func (s *artifactTestSnapshot) Artifact(_ context.Context, revision string) (mod
 
 // ReleaseArtifact resolves the fixture's logical selections; release visibility is checked separately by the service.
 func (s *artifactTestSnapshot) ReleaseArtifact(_ context.Context, _ string, kind, artifactType string) (model.Artifact, error) {
+	// Selections intentionally ignore version; tests resolve release visibility separately and share logical selections across versions.
 	if s.artifactErr != nil {
 		return model.Artifact{}, s.artifactErr
 	}
@@ -109,6 +119,7 @@ func (s *artifactTestSnapshot) ReleaseArtifact(_ context.Context, _ string, kind
 
 // ReleaseArtifacts emulates exact artifact and resolved-mapping filters, canonical ordering, and exclusive kind/type continuation bounds.
 func (s *artifactTestSnapshot) ReleaseArtifacts(_ context.Context, version string, filter model.ArtifactFilter, afterKind, afterType *string, limit int) ([]model.Artifact, error) {
+	// Require a configured release collection before evaluating exact artifact predicates.
 	items, ok := s.collections[version]
 	if !ok {
 		return nil, postgres.ErrNotFound
@@ -122,6 +133,7 @@ func (s *artifactTestSnapshot) ReleaseArtifacts(_ context.Context, version strin
 		}
 		if filter.DependsOnRevision != "" {
 			found := false
+			// This simplified fixture overwrites each match; dependency-filter tests supply one dependency rather than exercising general membership.
 			for _, dependency := range s.dependencies[item.Revision] {
 				found = dependency.Revision == filter.DependsOnRevision
 			}
@@ -129,6 +141,7 @@ func (s *artifactTestSnapshot) ReleaseArtifacts(_ context.Context, version strin
 				continue
 			}
 		}
+		// Mapping predicates inspect resolved detail rather than inferring source or target from the mapping's logical name.
 		if item.Kind == "source-mapping" {
 			detail := s.mappings[item.Revision]
 			if filter.SourceArtifactType != "" && detail.SourceArtifactType != filter.SourceArtifactType || filter.EngineLanguage != "" && detail.EngineLanguage != filter.EngineLanguage || filter.ExecutionProfile != "" && detail.ExecutionProfile != filter.ExecutionProfile {
@@ -144,11 +157,13 @@ func (s *artifactTestSnapshot) ReleaseArtifacts(_ context.Context, version strin
 				}
 			}
 		}
+		// Exclude the last returned coordinate before sorting and applying the caller's bounded lookahead limit.
 		if afterKind != nil && (item.Kind < *afterKind || item.Kind == *afterKind && item.Type <= *afterType) {
 			continue
 		}
 		filtered = append(filtered, item)
 	}
+	// Canonical kind/type ordering makes cursor traversal deterministic even when fixture insertion order differs.
 	sort.Slice(filtered, func(first, second int) bool {
 		if filtered[first].Kind == filtered[second].Kind {
 			return filtered[first].Type < filtered[second].Type
@@ -163,6 +178,7 @@ func (s *artifactTestSnapshot) ReleaseArtifacts(_ context.Context, version strin
 
 // ArtifactHistory supplies descending logical selections within the original activation ceiling and exclusive continuation position.
 func (s *artifactTestSnapshot) ArtifactHistory(_ context.Context, kind, artifactType string, before *int64, maximum int64, limit int) ([]model.ReleaseArtifact, error) {
+	// Apply logical identity, inclusive activation ceiling, and exclusive continuation before descending ordering and truncation.
 	items := make([]model.ReleaseArtifact, 0, len(s.history))
 	for _, item := range s.history {
 		if item.Kind != kind || item.ArtifactType != artifactType || item.ActivationSequence > maximum || before != nil && item.ActivationSequence >= *before {
@@ -181,6 +197,7 @@ func (s *artifactTestSnapshot) ArtifactHistory(_ context.Context, kind, artifact
 
 // Resources copies fixture resource metadata or injects a controlled resource-query failure.
 func (s *artifactTestSnapshot) Resources(_ context.Context, revision string) ([]model.Resource, error) {
+	// Inject resource failures first, then copy the slice without deep-copying resource content bytes.
 	if s.resourceErr != nil {
 		return nil, s.resourceErr
 	}
@@ -189,6 +206,7 @@ func (s *artifactTestSnapshot) Resources(_ context.Context, revision string) ([]
 
 // Resource returns named fixture content with independent failure injection and missing-resource classification.
 func (s *artifactTestSnapshot) Resource(_ context.Context, revision, name string) (model.Resource, error) {
+	// Search only the requested owner's configured resources after applying independent resource failure injection.
 	if s.resourceErr != nil {
 		return model.Resource{}, s.resourceErr
 	}
@@ -202,6 +220,7 @@ func (s *artifactTestSnapshot) Resource(_ context.Context, revision, name string
 
 // Dependencies copies exact-revision fixture relationships or injects a dependency-query failure.
 func (s *artifactTestSnapshot) Dependencies(_ context.Context, revision string) ([]model.Dependency, error) {
+	// Return a caller-owned relationship slice unless the test configures a dependency read failure.
 	if s.dependencyErr != nil {
 		return nil, s.dependencyErr
 	}
@@ -210,16 +229,19 @@ func (s *artifactTestSnapshot) Dependencies(_ context.Context, revision string) 
 
 // ContextBindings supplies copied context selections scoped to both release and schema revision.
 func (s *artifactTestSnapshot) ContextBindings(_ context.Context, version, revision string) ([]model.SchemaContextBinding, error) {
+	// Separate release and schema coordinates with a sentinel so exact pairs share no ambiguous fixture keys.
 	return append([]model.SchemaContextBinding(nil), s.bindings[version+"\x00"+revision]...), nil
 }
 
 // StorageEntries supplies copied logical placements scoped to release and schema type.
 func (s *artifactTestSnapshot) StorageEntries(_ context.Context, version, artifactType string) ([]model.StorageEntry, error) {
+	// Copy logical placements for the exact release/type pair; absent entries represent an empty placement set.
 	return append([]model.StorageEntry(nil), s.stores[version+"\x00"+artifactType]...), nil
 }
 
 // URIEntry performs exact release-scoped fixture lookup without normalizing the requested URI.
 func (s *artifactTestSnapshot) URIEntry(_ context.Context, version, uri string) (model.URIEntry, error) {
+	// Preserve URI case and spelling during exact release-scoped lookup.
 	value, ok := s.uris[version+"\x00"+uri]
 	if !ok {
 		return model.URIEntry{}, postgres.ErrNotFound
@@ -229,6 +251,7 @@ func (s *artifactTestSnapshot) URIEntry(_ context.Context, version, uri string) 
 
 // SourceMappingByRevision supplies mapping projections by exact revision for agreement checks.
 func (s *artifactTestSnapshot) SourceMappingByRevision(_ context.Context, _ string, revision string) (model.SourceMappingDetail, error) {
+	// Ignore release scope deliberately; the service validates selected-release agreement against this exact revision projection.
 	value, ok := s.mappings[revision]
 	if !ok {
 		return model.SourceMappingDetail{}, postgres.ErrNotFound
@@ -238,6 +261,7 @@ func (s *artifactTestSnapshot) SourceMappingByRevision(_ context.Context, _ stri
 
 // SourceMapping provides legacy source-type fixture lookup; candidate collection tests use revision-resolved mapping projections instead.
 func (s *artifactTestSnapshot) SourceMapping(_ context.Context, _ string, source string) (model.SourceMappingDetail, error) {
+	// Return the first source match without ordering guarantees; multi-candidate tests use revision-based lookup instead.
 	for _, value := range s.mappings {
 		if value.SourceArtifactType == source {
 			return value, nil
@@ -248,6 +272,7 @@ func (s *artifactTestSnapshot) SourceMapping(_ context.Context, _ string, source
 
 // TestCommonArtifactDescriptorsCoverKindsRelationshipsAndImmutableReuse verifies all artifact kinds expose complete relationships and immutable revisions retain release-independent identity.
 func TestCommonArtifactDescriptorsCoverKindsRelationshipsAndImmutableReuse(t *testing.T) {
+	// Share one visible selection fixture across route-specific descriptor and historical reuse checks.
 	snapshot := artifactFixture()
 	server := artifactTestServer(snapshot)
 
@@ -354,6 +379,7 @@ func TestCommonArtifactDescriptorsRejectInactiveAndInconsistentRows(t *testing.T
 
 // TestReleaseArtifactCollectionFiltersPaginationAndValidation verifies exact selection filters, bounded pages, and rejection of invalid values or incompatible filter combinations.
 func TestReleaseArtifactCollectionFiltersPaginationAndValidation(t *testing.T) {
+	// Establish a complete collection before exercising filters, maximum page size, and invalid query combinations.
 	snapshot := artifactFixture()
 	server := artifactTestServer(snapshot)
 
@@ -431,6 +457,7 @@ func TestReleaseArtifactCollectionFiltersPaginationAndValidation(t *testing.T) {
 
 // TestArtifactCursorTraversesKindBoundaries verifies kind/type continuation traverses different artifact kinds without omissions or duplicate selections.
 func TestArtifactCursorTraversesKindBoundaries(t *testing.T) {
+	// Traverse one selection per page so every transition crosses an artifact-kind boundary.
 	server := artifactTestServer(artifactFixture())
 	const base = "/v1/releases/1.0.0/artifacts?limit=1"
 	path := base
@@ -448,11 +475,13 @@ func TestArtifactCursorTraversesKindBoundaries(t *testing.T) {
 		}
 		path = base + "&cursor=" + url.QueryEscape(*page.NextCursor)
 	}
+	// Verify complete canonical order without duplicate or omitted logical identities.
 	assert.Equal(t, []string{"context/device", "schema/device", "source-mapping/device-mapping"}, identities)
 }
 
 // TestArtifactCursorRejectsChangedBindingsAndMalformedKeysets verifies changed resource parameters and invalid kind/type positions cannot reuse a continuation token.
 func TestArtifactCursorRejectsChangedBindingsAndMalformedKeysets(t *testing.T) {
+	// Obtain a legitimate continuation before changing its request bindings independently.
 	server := artifactTestServer(artifactFixture())
 	response := serveArtifactRequest(server, http.MethodGet, "/v1/releases/1.0.0/artifacts?limit=1")
 	var page v1.Page[v1.ArtifactDescriptor]
@@ -470,6 +499,7 @@ func TestArtifactCursorRejectsChangedBindingsAndMalformedKeysets(t *testing.T) {
 			assert.Contains(t, response.Body.String(), `"code":"invalid-cursor"`)
 		})
 	}
+	// Encode structurally valid envelopes with invalid keysets to exercise handler-level coordinate validation.
 	for _, last := range []string{"schema", "unknown\x00device", "schema\x00UPPER", "schema\x00device\x00extra"} {
 		token, err := pagination.New().Encode(pagination.Payload{
 			Resource: "release-artifacts", Limit: 1, Sort: "kind-type", Last: last, Snapshot: "1.0.0",
@@ -484,6 +514,7 @@ func TestArtifactCursorRejectsChangedBindingsAndMalformedKeysets(t *testing.T) {
 
 // TestReleaseArtifactReadsRemainReleaseScopedForConcurrentCallers verifies simultaneous selected metadata reads preserve their release-scoped identity and links.
 func TestReleaseArtifactReadsRemainReleaseScopedForConcurrentCallers(t *testing.T) {
+	// Launch concurrent reads against immutable fixture state and collect results before parent-owned assertions.
 	server := artifactTestServer(artifactFixture())
 	var group sync.WaitGroup
 	results := make(chan struct {
@@ -501,6 +532,7 @@ func TestReleaseArtifactReadsRemainReleaseScopedForConcurrentCallers(t *testing.
 	}
 	group.Wait()
 	close(results)
+	// Compare each selected-version header and body against the first complete result.
 	var first string
 	for result := range results {
 		assert.Equal(t, http.StatusOK, result.status)
@@ -514,6 +546,7 @@ func TestReleaseArtifactReadsRemainReleaseScopedForConcurrentCallers(t *testing.
 
 // TestSelectedArtifactRouteValidatesSelectionAndPath verifies malformed coordinates, unsupported kinds, and absent selections map to appropriate public failures.
 func TestSelectedArtifactRouteValidatesSelectionAndPath(t *testing.T) {
+	// Establish successful GET/HEAD parity before checking missing selections and malformed path coordinates.
 	server := artifactTestServer(artifactFixture())
 	get := serveArtifactRequest(server, http.MethodGet, "/v1/releases/1.0.0/artifacts/schema/device")
 	require.Equal(t, http.StatusOK, get.Code)
@@ -540,6 +573,7 @@ func TestSelectedArtifactRouteValidatesSelectionAndPath(t *testing.T) {
 
 // TestImmutableRevisionMetadataSupportsConditionalAndConcurrentReads verifies immutable metadata stays identical across callers and supports bodyless validator revalidation.
 func TestImmutableRevisionMetadataSupportsConditionalAndConcurrentReads(t *testing.T) {
+	// Capture immutable metadata and its validator without a selected-release header.
 	server := artifactTestServer(artifactFixture())
 	response := serveArtifactRequest(server, http.MethodGet, "/v1/artifacts/rev-schema/metadata")
 	require.Equal(t, http.StatusOK, response.Code)
@@ -547,6 +581,7 @@ func TestImmutableRevisionMetadataSupportsConditionalAndConcurrentReads(t *testi
 	assert.Equal(t, "1.0.0", response.Header().Get("Schema-Version"))
 	assert.Empty(t, response.Header().Get("Selected-Schema-Version"))
 
+	// Revalidate the exact metadata and compare HEAD without returning representation bytes.
 	conditional := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/artifacts/rev-schema/metadata", nil)
 	request.Header.Set("If-None-Match", tag)
@@ -582,6 +617,7 @@ func TestImmutableRevisionMetadataSupportsConditionalAndConcurrentReads(t *testi
 	retiredResponse := serveArtifactRequest(artifactTestServer(fixture), http.MethodGet, "/v1/artifacts/rev-retired/metadata")
 	assert.Equal(t, http.StatusOK, retiredResponse.Code)
 
+	// Reuse fixed state across concurrent reads, then compare complete bodies and validators after all workers finish.
 	var group sync.WaitGroup
 	results := make(chan struct {
 		status    int
@@ -611,6 +647,7 @@ func TestImmutableRevisionMetadataSupportsConditionalAndConcurrentReads(t *testi
 
 // TestArtifactBytesValidateRepresentationsAndFailuresBeforeWriting verifies exact bytes, coding negotiation, HEAD parity, and precommit failures across content routes.
 func TestArtifactBytesValidateRepresentationsAndFailuresBeforeWriting(t *testing.T) {
+	// Exercise exact payload and resource bytes before injecting independent visibility and integrity failures.
 	snapshot := artifactFixture()
 	server := artifactTestServer(snapshot)
 
@@ -689,11 +726,36 @@ func TestArtifactBytesValidateRepresentationsAndFailuresBeforeWriting(t *testing
 		name, path, code string
 		configure        func()
 	}{
-		{"inactive primary", "/v1/artifacts/inactive", "artifact-not-found", func() {}},
-		{"missing resource", "/v1/artifacts/rev-schema/resources/missing", "resource-not-found", func() {}},
-		{"unsafe resource", "/v1/artifacts/rev-schema/resources/%2E%2E", "invalid-request", func() {}},
-		{"over profile and corrupt primary", "/v1/artifacts/rev-schema", "inconsistent-registry-state", func() { snapshot.artifactErr = postgres.ErrInconsistentState }},
-		{"corrupt resource", "/v1/artifacts/rev-schema/resources/example", "inconsistent-registry-state", func() { snapshot.resourceErr = postgres.ErrInconsistentState }},
+		{
+			"inactive primary",
+			"/v1/artifacts/inactive",
+			"artifact-not-found",
+			func() {},
+		},
+		{
+			"missing resource",
+			"/v1/artifacts/rev-schema/resources/missing",
+			"resource-not-found",
+			func() {},
+		},
+		{
+			"unsafe resource",
+			"/v1/artifacts/rev-schema/resources/%2E%2E",
+			"invalid-request",
+			func() {},
+		},
+		{
+			"over profile and corrupt primary",
+			"/v1/artifacts/rev-schema",
+			"inconsistent-registry-state",
+			func() { snapshot.artifactErr = postgres.ErrInconsistentState },
+		},
+		{
+			"corrupt resource",
+			"/v1/artifacts/rev-schema/resources/example",
+			"inconsistent-registry-state",
+			func() { snapshot.resourceErr = postgres.ErrInconsistentState },
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			snapshot.artifactErr, snapshot.resourceErr = nil, nil
@@ -715,6 +777,7 @@ func TestArtifactBytesValidateRepresentationsAndFailuresBeforeWriting(t *testing
 
 // TestSimultaneousExactByteRequestsAreIdentical verifies concurrent immutable content requests return identical bytes and integrity metadata.
 func TestSimultaneousExactByteRequestsAreIdentical(t *testing.T) {
+	// Keep fixture bytes immutable while workers capture complete content and integrity metadata independently.
 	snapshot := artifactFixture()
 	server := artifactTestServer(snapshot)
 	var group sync.WaitGroup
@@ -728,11 +791,18 @@ func TestSimultaneousExactByteRequestsAreIdentical(t *testing.T) {
 			results <- struct {
 				status                       int
 				body, mediaType, digest, tag string
-			}{got.Code, got.Body.String(), got.Header().Get("Content-Type"), got.Header().Get("Artifact-Digest"), got.Header().Get("ETag")}
+			}{
+				got.Code,
+				got.Body.String(),
+				got.Header().Get("Content-Type"),
+				got.Header().Get("Artifact-Digest"),
+				got.Header().Get("ETag"),
+			}
 		})
 	}
 	group.Wait()
 	close(results)
+	// Compare every successful result with one baseline after all concurrent requests complete.
 	var first struct {
 		status                       int
 		body, mediaType, digest, tag string
@@ -749,8 +819,10 @@ func TestSimultaneousExactByteRequestsAreIdentical(t *testing.T) {
 	}
 }
 
-// TestCanonicalResourcePathsRemainImmutable verifies canonical coordinates identify exact immutable content and mismatched identity coordinates fail.
+// TestCanonicalResourcePathsRemainImmutable verifies canonical coordinates identify
+// exact immutable content and mismatched identity coordinates fail.
 func TestCanonicalResourcePathsRemainImmutable(t *testing.T) {
+	// Capture exact canonical content before checking alternate codings and mismatched path identities.
 	snapshot := artifactFixture()
 	server := artifactTestServer(snapshot)
 	path := "/v1/resources/schema/device/rev-schema"
@@ -778,11 +850,36 @@ func TestCanonicalResourcePathsRemainImmutable(t *testing.T) {
 		name, path, code string
 		status           int
 	}{
-		{"kind mismatch", "/v1/resources/context/device/rev-schema", "artifact-not-found", http.StatusNotFound},
-		{"type mismatch", "/v1/resources/schema/other/rev-schema", "artifact-not-found", http.StatusNotFound},
-		{"unknown revision", "/v1/resources/schema/device/unknown", "artifact-not-found", http.StatusNotFound},
-		{"inactive only", "/v1/resources/schema/device/inactive", "artifact-not-found", http.StatusNotFound},
-		{"unsupported kind", "/v1/resources/unknown/device/rev-schema", "unsupported-artifact-kind", http.StatusBadRequest},
+		{
+			"kind mismatch",
+			"/v1/resources/context/device/rev-schema",
+			"artifact-not-found",
+			http.StatusNotFound,
+		},
+		{
+			"type mismatch",
+			"/v1/resources/schema/other/rev-schema",
+			"artifact-not-found",
+			http.StatusNotFound,
+		},
+		{
+			"unknown revision",
+			"/v1/resources/schema/device/unknown",
+			"artifact-not-found",
+			http.StatusNotFound,
+		},
+		{
+			"inactive only",
+			"/v1/resources/schema/device/inactive",
+			"artifact-not-found",
+			http.StatusNotFound,
+		},
+		{
+			"unsupported kind",
+			"/v1/resources/unknown/device/rev-schema",
+			"unsupported-artifact-kind",
+			http.StatusBadRequest,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got := serveArtifactRequest(server, http.MethodGet, test.path)
@@ -801,8 +898,10 @@ func TestCanonicalResourcePathsRemainImmutable(t *testing.T) {
 	assert.Equal(t, "1.1.0", historical.Header().Get("Schema-Version"))
 }
 
-// TestReleaseScopedURIResolverUsesExactSafeRedirects verifies exact catalog lookup produces conditional, server-owned redirects unaffected by request authority.
+// TestReleaseScopedURIResolverUsesExactSafeRedirects verifies exact catalog lookup
+// produces conditional, server-owned redirects unaffected by request authority.
 func TestReleaseScopedURIResolverUsesExactSafeRedirects(t *testing.T) {
+	// Configure exact catalog keys, including hostile-looking URIs that must remain lookup data rather than destinations.
 	snapshot := artifactFixture()
 	payloadURI := "https://catalog.example.test/device"
 	resourceURI := "https://catalog.example.test/program"
@@ -818,6 +917,7 @@ func TestReleaseScopedURIResolverUsesExactSafeRedirects(t *testing.T) {
 	}
 	server := artifactTestServer(snapshot)
 
+	// Escape each catalog key as a query value while leaving destination construction entirely to the server.
 	requestResolver := func(method, uri string) *httptest.ResponseRecorder {
 		return serveArtifactRequest(server, method, "/v1/releases/1.0.0/resolve?uri="+url.QueryEscape(uri))
 	}
@@ -852,6 +952,7 @@ func TestReleaseScopedURIResolverUsesExactSafeRedirects(t *testing.T) {
 	caseMismatch := requestResolver(http.MethodGet, "https://catalog.example.test/É")
 	assert.Equal(t, http.StatusNotFound, caseMismatch.Code)
 
+	// Neither a catalog key nor caller-controlled authority may redirect clients away from server-owned paths.
 	hostile := requestResolver(http.MethodGet, hostileURI)
 	require.Equal(t, http.StatusTemporaryRedirect, hostile.Code)
 	assert.Equal(t, "/v1/artifacts/rev-schema", hostile.Header().Get("Location"))
@@ -873,11 +974,15 @@ func TestReleaseScopedURIResolverUsesExactSafeRedirects(t *testing.T) {
 	assert.Equal(t, "1.0.0", historical.Header().Get("Selected-Schema-Version"))
 }
 
-// TestReleaseScopedURIResolverValidatesQueryBoundaries verifies malformed, absent, duplicate, and unsupported URI query parameters fail before resolution.
+// TestReleaseScopedURIResolverValidatesQueryBoundaries verifies malformed, absent, duplicate,
+// and unsupported URI query parameters fail before resolution.
 func TestReleaseScopedURIResolverValidatesQueryBoundaries(t *testing.T) {
+	// Accept an exact decoded-value boundary before rejecting missing, duplicate, oversized, and unmatched catalog queries.
 	snapshot := artifactFixture()
 	exactURI := "https://catalog.example.test/" + strings.Repeat("a", 8192-len("https://catalog.example.test/"))
-	snapshot.uris = map[string]model.URIEntry{"1.0.0\x00" + exactURI: {SchemaVersion: "1.0.0", URI: exactURI, ArtifactRevision: "rev-schema"}}
+	snapshot.uris = map[string]model.URIEntry{
+		"1.0.0\x00" + exactURI: {SchemaVersion: "1.0.0", URI: exactURI, ArtifactRevision: "rev-schema"},
+	}
 	server := artifactTestServer(snapshot)
 
 	request := func(path string) *httptest.ResponseRecorder {
@@ -886,11 +991,31 @@ func TestReleaseScopedURIResolverValidatesQueryBoundaries(t *testing.T) {
 	exact := request("/v1/releases/1.0.0/resolve?uri=" + url.QueryEscape(exactURI))
 	assert.Equal(t, http.StatusTemporaryRedirect, exact.Code)
 	for _, test := range []struct{ name, path, code string }{
-		{"missing", "/v1/releases/1.0.0/resolve", "invalid-query-parameter"},
-		{"empty", "/v1/releases/1.0.0/resolve?uri=", "invalid-query-parameter"},
-		{"duplicate", "/v1/releases/1.0.0/resolve?uri=one&uri=two", "invalid-query-parameter"},
-		{"oversized", "/v1/releases/1.0.0/resolve?uri=" + url.QueryEscape(exactURI+"x"), "invalid-query-parameter"},
-		{"absent exact key", "/v1/releases/1.0.0/resolve?uri=" + url.QueryEscape("https://catalog.example.test/missing"), "uri-not-in-release"},
+		{
+			"missing",
+			"/v1/releases/1.0.0/resolve",
+			"invalid-query-parameter",
+		},
+		{
+			"empty",
+			"/v1/releases/1.0.0/resolve?uri=",
+			"invalid-query-parameter",
+		},
+		{
+			"duplicate",
+			"/v1/releases/1.0.0/resolve?uri=one&uri=two",
+			"invalid-query-parameter",
+		},
+		{
+			"oversized",
+			"/v1/releases/1.0.0/resolve?uri=" + url.QueryEscape(exactURI+"x"),
+			"invalid-query-parameter",
+		},
+		{
+			"absent exact key",
+			"/v1/releases/1.0.0/resolve?uri=" + url.QueryEscape("https://catalog.example.test/missing"),
+			"uri-not-in-release",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := request(test.path)
@@ -904,8 +1029,10 @@ func TestReleaseScopedURIResolverValidatesQueryBoundaries(t *testing.T) {
 	}
 }
 
-// TestLogicalArtifactHistoryPaginatesWithinItsInitialSnapshot verifies continuation excludes later activations while preserving historical selection metadata and links.
+// TestLogicalArtifactHistoryPaginatesWithinItsInitialSnapshot verifies continuation excludes
+// later activations while preserving historical selection metadata and links.
 func TestLogicalArtifactHistoryPaginatesWithinItsInitialSnapshot(t *testing.T) {
+	// Arrange descending selections with repeated immutable revisions and a fixed initial activation ceiling.
 	snapshot := artifactFixture()
 	old := fixtureArtifact("rev-old", "schema", "device", new("entity-type"), nil, []byte("false"))
 	snapshot.artifacts[old.Revision] = old
@@ -928,7 +1055,18 @@ func TestLogicalArtifactHistoryPaginatesWithinItsInitialSnapshot(t *testing.T) {
 	assert.Equal(t, "/v1/artifacts/rev-schema/metadata", first.Items[0].Links["metadata"])
 
 	// Externally supplied newer history must not appear when a cursor resumes.
-	snapshot.history = append([]model.ReleaseArtifact{{SchemaVersion: "1.0.3", Kind: "schema", ArtifactType: "device", ArtifactRevision: "rev-schema", ActivationSequence: 4}}, snapshot.history...)
+	snapshot.history = append(
+		[]model.ReleaseArtifact{
+			{
+				SchemaVersion:      "1.0.3",
+				Kind:               "schema",
+				ArtifactType:       "device",
+				ArtifactRevision:   "rev-schema",
+				ActivationSequence: 4,
+			},
+		},
+		snapshot.history...,
+	)
 	snapshot.current = model.CurrentState{SchemaVersion: "1.0.3", ActivationSequence: 4, SnapshotSequence: 4}
 	snapshot.releases["1.0.3"] = model.Release{SchemaVersion: "1.0.3", ActivationSequence: 4}
 	second := serveArtifactRequest(server, http.MethodGet, "/v1/artifact-kinds/schema/device/history?limit=1&cursor="+url.QueryEscape(*first.NextCursor))
@@ -940,11 +1078,16 @@ func TestLogicalArtifactHistoryPaginatesWithinItsInitialSnapshot(t *testing.T) {
 	assert.Equal(t, "rev-schema", secondBody.Items[0].ArtifactRevision)
 }
 
-// TestLogicalArtifactHistoryValidationAndPageShapes verifies logical identity validation, absent history classification, page limits, and complete envelope shapes.
+// TestLogicalArtifactHistoryValidationAndPageShapes verifies logical identity validation,
+// absent history classification, page limits, and complete envelope shapes.
 func TestLogicalArtifactHistoryValidationAndPageShapes(t *testing.T) {
 	// An identity without activated selections returns logical-artifact-not-found rather than a successful empty history page.
 	t.Run("no history is not found", func(t *testing.T) {
-		response := serveArtifactRequest(artifactTestServer(artifactFixture()), http.MethodGet, "/v1/artifact-kinds/schema/device/history")
+		response := serveArtifactRequest(
+			artifactTestServer(artifactFixture()),
+			http.MethodGet,
+			"/v1/artifact-kinds/schema/device/history",
+		)
 		assert.Equal(t, http.StatusNotFound, response.Code)
 		assert.Contains(t, response.Body.String(), `"code":"logical-artifact-not-found"`)
 	})
@@ -952,7 +1095,15 @@ func TestLogicalArtifactHistoryValidationAndPageShapes(t *testing.T) {
 	// Single selections need no continuation; maximum-length history pages retain a cursor and support bodyless HEAD.
 	t.Run("single and maximum pages", func(t *testing.T) {
 		snapshot := artifactFixture()
-		snapshot.history = []model.ReleaseArtifact{{SchemaVersion: "1.0.0", Kind: "schema", ArtifactType: "device", ArtifactRevision: "rev-schema", ActivationSequence: 1}}
+		snapshot.history = []model.ReleaseArtifact{
+			{
+				SchemaVersion:      "1.0.0",
+				Kind:               "schema",
+				ArtifactType:       "device",
+				ArtifactRevision:   "rev-schema",
+				ActivationSequence: 1,
+			},
+		}
 		server := artifactTestServer(snapshot)
 		single := serveArtifactRequest(server, http.MethodGet, "/v1/artifact-kinds/schema/device/history")
 		assert.Equal(t, http.StatusOK, single.Code)
@@ -966,7 +1117,13 @@ func TestLogicalArtifactHistoryValidationAndPageShapes(t *testing.T) {
 			revision := "history-" + fmt.Sprintf("%04d", index)
 			entityArtifact := fixtureArtifact(revision, "schema", "device", new("entity-type"), nil, []byte("true"))
 			snapshot.artifacts[revision] = entityArtifact
-			items[index] = model.ReleaseArtifact{SchemaVersion: "1.0.0", Kind: "schema", ArtifactType: "device", ArtifactRevision: revision, ActivationSequence: int64(1001 - index)}
+			items[index] = model.ReleaseArtifact{
+				SchemaVersion:      "1.0.0",
+				Kind:               "schema",
+				ArtifactType:       "device",
+				ArtifactRevision:   revision,
+				ActivationSequence: int64(1001 - index),
+			}
 		}
 		snapshot.history = items
 		snapshot.current.SnapshotSequence = 1001
@@ -1010,18 +1167,31 @@ func TestLogicalArtifactHistoryValidationAndPageShapes(t *testing.T) {
 		var page v1.Page[v1.ArtifactHistoryItem]
 		require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
 		require.NotNil(t, page.NextCursor)
-		response := serveArtifactRequest(server, http.MethodGet, "/v1/artifact-kinds/schema/device/history?limit=1&cursor="+url.QueryEscape(*page.NextCursor))
+		response := serveArtifactRequest(
+			server,
+			http.MethodGet,
+			"/v1/artifact-kinds/schema/device/history?limit=1&cursor="+url.QueryEscape(*page.NextCursor),
+		)
 		assert.Equal(t, http.StatusOK, response.Code)
 		assert.NotContains(t, response.Body.String(), `"cursor-expired"`)
 	})
 }
 
-// TestHistoryCursorRejectsInvalidSequences verifies unsigned history cursors still require positive numeric continuation and snapshot coordinates.
+// TestHistoryCursorRejectsInvalidSequences verifies unsigned history cursors still require
+// positive numeric continuation and snapshot coordinates.
 func TestHistoryCursorRejectsInvalidSequences(t *testing.T) {
+	// Corrupt one numeric coordinate at a time while preserving all cursor resource and filter bindings.
 	for _, coordinate := range []string{"last", "snapshot"} {
 		for _, invalid := range []string{"text", "0", "-1", "9223372036854775808"} {
 			t.Run(coordinate+"/"+invalid, func(t *testing.T) {
-				payload := pagination.Payload{Resource: "artifact-history", Limit: 1, Sort: "activation-desc", Last: "2", Snapshot: "3", Filters: map[string]string{"kind": "schema", "artifactType": "device"}}
+				payload := pagination.Payload{
+					Resource: "artifact-history",
+					Limit:    1,
+					Sort:     "activation-desc",
+					Last:     "2",
+					Snapshot: "3",
+					Filters:  map[string]string{"kind": "schema", "artifactType": "device"},
+				}
 				if coordinate == "last" {
 					payload.Last = invalid
 				} else {
@@ -1029,7 +1199,11 @@ func TestHistoryCursorRejectsInvalidSequences(t *testing.T) {
 				}
 				token, err := pagination.New().Encode(payload)
 				require.NoError(t, err)
-				response := serveArtifactRequest(artifactTestServer(artifactFixture()), http.MethodGet, "/v1/artifact-kinds/schema/device/history?limit=1&cursor="+url.QueryEscape(token))
+				response := serveArtifactRequest(
+					artifactTestServer(artifactFixture()),
+					http.MethodGet,
+					"/v1/artifact-kinds/schema/device/history?limit=1&cursor="+url.QueryEscape(token),
+				)
 				require.Equal(t, http.StatusBadRequest, response.Code)
 				assert.Contains(t, response.Body.String(), `"code":"invalid-cursor"`)
 			})
@@ -1037,14 +1211,29 @@ func TestHistoryCursorRejectsInvalidSequences(t *testing.T) {
 	}
 }
 
-// TestHistoryRejectsLateDescriptorFailureWithoutPartialPage verifies a later item's metadata failure rejects the whole page without publishing earlier items.
+// TestHistoryRejectsLateDescriptorFailureWithoutPartialPage verifies a later item's metadata
+// failure rejects the whole page without publishing earlier items.
 func TestHistoryRejectsLateDescriptorFailureWithoutPartialPage(t *testing.T) {
+	// Make the first history item resolvable and a later item's immutable descriptor absent.
 	snapshot := artifactFixture()
 	snapshot.current.SnapshotSequence = 2
 	snapshot.history = []model.ReleaseArtifact{
-		{SchemaVersion: "1.0.0", Kind: "schema", ArtifactType: "device", ArtifactRevision: "rev-schema", ActivationSequence: 2},
-		{SchemaVersion: "1.0.0", Kind: "schema", ArtifactType: "device", ArtifactRevision: "missing-revision", ActivationSequence: 1},
+		{
+			SchemaVersion:      "1.0.0",
+			Kind:               "schema",
+			ArtifactType:       "device",
+			ArtifactRevision:   "rev-schema",
+			ActivationSequence: 2,
+		},
+		{
+			SchemaVersion:      "1.0.0",
+			Kind:               "schema",
+			ArtifactType:       "device",
+			ArtifactRevision:   "missing-revision",
+			ActivationSequence: 1,
+		},
 	}
+	// Reject the complete page rather than leaking the successfully resolved earlier selection.
 	response := serveArtifactRequest(artifactTestServer(snapshot), http.MethodGet, "/v1/artifact-kinds/schema/device/history")
 	require.Equal(t, http.StatusNotFound, response.Code)
 	assert.Contains(t, response.Body.String(), `"code":"logical-artifact-not-found"`)
@@ -1052,42 +1241,109 @@ func TestHistoryRejectsLateDescriptorFailureWithoutPartialPage(t *testing.T) {
 	assert.NotContains(t, response.Body.String(), "rev-schema")
 }
 
-// artifactFixture creates visible release selections spanning schemas, contexts, mappings, resources, dependencies, and historical revision reuse.
+// artifactFixture creates visible release selections spanning schemas, contexts, mappings,
+// resources, dependencies, and historical revision reuse.
 func artifactFixture() *artifactTestSnapshot {
+	// Create all artifact kinds with distinct immutable identities and exact payload descriptors.
 	class, target := "entity-type", "1.0.0"
 	schemaArtifact := fixtureArtifact("rev-schema", "schema", "device", &class, nil, []byte(`{"type":"object"}`))
 	schemaArtifact.Extensions = []byte(`{"org.example.review":{"approved":true}}`)
 	contextArtifact := fixtureArtifact("rev-context", "context", "device", nil, nil, []byte(`{"@context":{}}`))
 	sourceMappingArtifact := fixtureArtifact("rev-mapping", "source-mapping", "device-mapping", nil, &target, []byte(`{"mapping":true}`))
+
+	// Populate independent lookup maps and relationship sets so tests can mutate one evidence family at a time.
 	return &artifactTestSnapshot{
-		current:      model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1},
-		releases:     map[string]model.Release{"1.0.0": {SchemaVersion: "1.0.0", ActivationSequence: 1}},
-		artifacts:    map[string]model.Artifact{"rev-schema": schemaArtifact, "rev-context": contextArtifact, "rev-mapping": sourceMappingArtifact},
-		selections:   map[string]model.Artifact{"schema/device": schemaArtifact, "context/device": contextArtifact, "source-mapping/device-mapping": sourceMappingArtifact},
-		collections:  map[string][]model.Artifact{"1.0.0": {schemaArtifact, contextArtifact, sourceMappingArtifact}},
-		history:      []model.ReleaseArtifact{},
-		resources:    map[string][]model.Resource{"rev-schema": {{ArtifactRevision: "rev-schema", Name: "example", Role: "example", ByteDescriptor: fixtureBytes([]byte("resource"), "text/plain")}}, "rev-context": {}, "rev-mapping": {}},
-		dependencies: map[string][]model.Dependency{"rev-schema": {{ArtifactRevision: "rev-schema", Kind: "context", ArtifactType: "device", Revision: "rev-context"}}, "rev-context": {}, "rev-mapping": {}},
-		mappings:     map[string]model.SourceMappingDetail{"rev-mapping": {SchemaVersion: "1.0.0", MappingRevision: "rev-mapping", SourceArtifactType: "device"}},
-		uris:         map[string]model.URIEntry{},
-		bindings:     map[string][]model.SchemaContextBinding{"1.0.0\x00rev-schema": {{SchemaVersion: "1.0.0", SchemaRevision: "rev-schema", ContextRevision: "rev-context"}}},
-		stores:       map[string][]model.StorageEntry{"1.0.0\x00device": {{SchemaVersion: "1.0.0", ArtifactType: "device", Store: "data-center-inventory"}}},
+		current: model.CurrentState{
+			SchemaVersion:      "1.0.0",
+			ActivationSequence: 1,
+			SnapshotSequence:   1,
+		},
+		releases: map[string]model.Release{
+			"1.0.0": {SchemaVersion: "1.0.0", ActivationSequence: 1},
+		},
+		artifacts: map[string]model.Artifact{
+			"rev-schema":  schemaArtifact,
+			"rev-context": contextArtifact,
+			"rev-mapping": sourceMappingArtifact,
+		},
+		selections: map[string]model.Artifact{
+			"schema/device":                 schemaArtifact,
+			"context/device":                contextArtifact,
+			"source-mapping/device-mapping": sourceMappingArtifact,
+		},
+		collections: map[string][]model.Artifact{
+			"1.0.0": {schemaArtifact, contextArtifact, sourceMappingArtifact},
+		},
+		history: []model.ReleaseArtifact{},
+		resources: map[string][]model.Resource{
+			"rev-schema": {
+				{
+					ArtifactRevision: "rev-schema",
+					Name:             "example",
+					Role:             "example",
+					ByteDescriptor:   fixtureBytes([]byte("resource"), "text/plain"),
+				},
+			},
+			"rev-context": {},
+			"rev-mapping": {},
+		},
+		dependencies: map[string][]model.Dependency{
+			"rev-schema": {
+				{
+					ArtifactRevision: "rev-schema",
+					Kind:             "context",
+					ArtifactType:     "device",
+					Revision:         "rev-context",
+				},
+			},
+			"rev-context": {},
+			"rev-mapping": {},
+		},
+		mappings: map[string]model.SourceMappingDetail{
+			"rev-mapping": {SchemaVersion: "1.0.0", MappingRevision: "rev-mapping", SourceArtifactType: "device"},
+		},
+		uris: map[string]model.URIEntry{},
+		bindings: map[string][]model.SchemaContextBinding{
+			"1.0.0\x00rev-schema": {
+				{SchemaVersion: "1.0.0", SchemaRevision: "rev-schema", ContextRevision: "rev-context"},
+			},
+		},
+		stores: map[string][]model.StorageEntry{
+			"1.0.0\x00device": {{SchemaVersion: "1.0.0", ArtifactType: "device", Store: "data-center-inventory"}},
+		},
 	}
 }
 
 // fixtureArtifact supplies consistent immutable identity, optional classification, and exact payload integrity metadata.
 func fixtureArtifact(revision, kind, artifactType string, schemaClass, target *string, bytes []byte) model.Artifact {
-	return model.Artifact{Revision: revision, Kind: kind, Type: artifactType, CreatedUnderSchemaVersion: "1.0.0", SchemaClass: schemaClass, TargetSchemaVersion: target, CanonicalURI: "https://registry.example.test/v1/resources/" + kind + "/" + artifactType + "/" + revision, Payload: fixtureBytes(bytes, "application/json")}
+	// Keep identity and canonical path aligned while deriving integrity from the supplied exact payload.
+	return model.Artifact{
+		Revision:                  revision,
+		Kind:                      kind,
+		Type:                      artifactType,
+		CreatedUnderSchemaVersion: "1.0.0",
+		SchemaClass:               schemaClass,
+		TargetSchemaVersion:       target,
+		CanonicalURI:              "https://registry.example.test/v1/resources/" + kind + "/" + artifactType + "/" + revision,
+		Payload:                   fixtureBytes(bytes, "application/json"),
+	}
 }
 
 // fixtureBytes supplies exact-byte size and digest metadata for route fixture content.
 func fixtureBytes(bytes []byte, mediaType string) model.ByteDescriptor {
+	// Derive size and digest together so later fixture edits can intentionally break one integrity coordinate.
 	sum := sha256.Sum256(bytes)
-	return model.ByteDescriptor{MediaType: mediaType, Digest: "sha-256:" + hex.EncodeToString(sum[:]), Size: int64(len(bytes)), Bytes: bytes}
+	return model.ByteDescriptor{
+		MediaType: mediaType,
+		Digest:    "sha-256:" + hex.EncodeToString(sum[:]),
+		Size:      int64(len(bytes)),
+		Bytes:     bytes,
+	}
 }
 
 // artifactTestServer wires a controlled snapshot into both artifact and release services for complete in-process routing.
 func artifactTestServer(snapshot *artifactTestSnapshot) *Server {
+	// Share one reader across services and allow enough admission slots for concurrent route tests.
 	cfg := testConfig()
 	cfg.Admission.MaxInFlight = 64
 	reader := artifactTestReader{snapshot: snapshot}
@@ -1096,6 +1352,7 @@ func artifactTestServer(snapshot *artifactTestSnapshot) *Server {
 
 // serveArtifactRequest captures an in-process response for status, header, and complete-body assertions.
 func serveArtifactRequest(server *Server, method, path string) *httptest.ResponseRecorder {
+	// Execute the full middleware stack in process and return the complete recorded response to the caller.
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, httptest.NewRequest(method, path, nil))
 	return response

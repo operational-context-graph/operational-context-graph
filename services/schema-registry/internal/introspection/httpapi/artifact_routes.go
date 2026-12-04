@@ -20,9 +20,11 @@ import (
 
 // registerArtifactRoutes installs read-only artifact, resource, history, and URI-resolution routes when artifacts are available.
 func (s *Server) registerArtifactRoutes() {
+	// Leave artifact endpoints unregistered when the server has no artifact service.
 	if s.artifacts == nil {
 		return
 	}
+	// Share handlers between GET and HEAD so validation and representation metadata follow the same path.
 	for _, route := range []struct {
 		path    string
 		handler gin.HandlerFunc
@@ -43,13 +45,20 @@ func (s *Server) registerArtifactRoutes() {
 
 // releaseArtifacts serves filtered release selections using a kind/type keyset cursor.
 func (s *Server) releaseArtifacts(c *gin.Context) {
+	// Validate the selected release and allowlisted query before constructing exact selection predicates.
 	version := c.Param("schemaVersion")
 	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, "kind", "artifactType", "schemaClass", "dependsOnRevision", "limit", "cursor")
 	if !artifactmodel.ValidVersion(version) || err != nil {
 		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
 	}
-	filter := model.ArtifactFilter{Kind: values.Get("kind"), ArtifactType: values.Get("artifactType"), SchemaClass: values.Get("schemaClass"), DependsOnRevision: values.Get("dependsOnRevision")}
+	// Schema classes require an explicit schema kind; all other identifiers retain their contract-specific validation.
+	filter := model.ArtifactFilter{
+		Kind:              values.Get("kind"),
+		ArtifactType:      values.Get("artifactType"),
+		SchemaClass:       values.Get("schemaClass"),
+		DependsOnRevision: values.Get("dependsOnRevision"),
+	}
 	if filter.Kind != "" && !validKind(filter.Kind) {
 		s.writeArtifactValidationError(c, UnsupportedArtifactKind)
 		return
@@ -70,6 +79,7 @@ func (s *Server) releaseArtifacts(c *gin.Context) {
 		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
 	}
+	// Bound page size before binding the continuation to the complete filter set.
 	limit := 100
 	if raw := values.Get("limit"); raw != "" {
 		limit, err = strconv.Atoi(raw)
@@ -78,10 +88,20 @@ func (s *Server) releaseArtifacts(c *gin.Context) {
 			return
 		}
 	}
-	filters := map[string]string{"version": version, "kind": filter.Kind, "artifactType": filter.ArtifactType, "schemaClass": filter.SchemaClass, "dependsOnRevision": filter.DependsOnRevision}
+	// Decode the exclusive kind/type position only when its resource, limit, ordering, and filters match this request.
+	filters := map[string]string{
+		"version":           version,
+		"kind":              filter.Kind,
+		"artifactType":      filter.ArtifactType,
+		"schemaClass":       filter.SchemaClass,
+		"dependsOnRevision": filter.DependsOnRevision,
+	}
 	var afterKind, afterType *string
 	if token := values.Get("cursor"); token != "" {
-		payload, decodeErr := s.cursors.Decode(token, pagination.Payload{Resource: "release-artifacts", Limit: limit, Sort: "kind-type", Filters: filters})
+		payload, decodeErr := s.cursors.Decode(
+			token,
+			pagination.Payload{Resource: "release-artifacts", Limit: limit, Sort: "kind-type", Filters: filters},
+		)
 		if decodeErr != nil {
 			s.writeCursorError(c, decodeErr)
 			return
@@ -94,15 +114,24 @@ func (s *Server) releaseArtifacts(c *gin.Context) {
 		}
 		afterKind, afterType = &parts[0], &parts[1]
 	}
+	// Fetch one lookahead item to detect continuation without counting the entire collection.
 	page, err := s.artifacts.List(c.Request.Context(), version, filter, afterKind, afterType, limit+1)
 	if err != nil {
 		s.writeArtifactError(c, err, ReleaseNotFound)
 		return
 	}
+	// Encode the last returned selection, then remove the lookahead item from the public page.
 	next := (*string)(nil)
 	if len(page.Items) > limit {
 		last := page.Items[limit-1].Artifact
-		token, encodeErr := s.cursors.Encode(pagination.Payload{Resource: "release-artifacts", Limit: limit, Sort: "kind-type", Filters: filters, Last: last.Kind + "\x00" + last.Type, Snapshot: version})
+		token, encodeErr := s.cursors.Encode(pagination.Payload{
+			Resource: "release-artifacts",
+			Limit:    limit,
+			Sort:     "kind-type",
+			Filters:  filters,
+			Last:     last.Kind + "\x00" + last.Type,
+			Snapshot: version,
+		})
 		if encodeErr != nil {
 			s.writeArtifactError(c, postgres.ErrInconsistentState, ReleaseNotFound)
 			return
@@ -110,6 +139,7 @@ func (s *Server) releaseArtifacts(c *gin.Context) {
 		next = &token
 		page.Items = page.Items[:limit]
 	}
+	// Build complete descriptors and preserve an empty JSON array when no selections match.
 	items := make([]v1.ArtifactDescriptor, 0, len(page.Items))
 	for _, item := range page.Items {
 		items = append(items, descriptor(item, version))
@@ -124,6 +154,7 @@ func (s *Server) releaseArtifacts(c *gin.Context) {
 
 // artifactHistory serves activated selections for a logical artifact within a continuation's original activation ceiling.
 func (s *Server) artifactHistory(c *gin.Context) {
+	// Validate logical identity separately from pagination syntax to retain route-specific public error codes.
 	kind, artifactType := c.Param("kind"), c.Param("artifactType")
 	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, "limit", "cursor")
 	if !validKind(kind) {
@@ -146,10 +177,14 @@ func (s *Server) artifactHistory(c *gin.Context) {
 			return
 		}
 	}
+	// Restore positive activation coordinates and the original ceiling from an unsigned, request-bound cursor.
 	filters := map[string]string{"kind": kind, "artifactType": artifactType}
 	var before, snapshotSequence *int64
 	if token := values.Get("cursor"); token != "" {
-		payload, decodeErr := s.cursors.Decode(token, pagination.Payload{Resource: "artifact-history", Limit: limit, Sort: "activation-desc", Filters: filters})
+		payload, decodeErr := s.cursors.Decode(
+			token,
+			pagination.Payload{Resource: "artifact-history", Limit: limit, Sort: "activation-desc", Filters: filters},
+		)
 		if decodeErr != nil {
 			s.writeCursorError(c, decodeErr)
 			return
@@ -167,16 +202,25 @@ func (s *Server) artifactHistory(c *gin.Context) {
 		}
 		snapshotSequence = &ceiling
 	}
+	// Read within the original activation ceiling even when newer releases now exist.
 	result, err := s.artifacts.History(c.Request.Context(), kind, artifactType, before, snapshotSequence, limit+1)
 	if err != nil {
 		s.writeArtifactError(c, err, LogicalArtifactNotFound)
 		return
 	}
 	next := (*string)(nil)
+	// Keep the lookahead out of the response and carry the snapshot ceiling into the next page.
 	items := result.Value
 	if len(items) > limit {
 		last := items[limit-1]
-		token, encodeErr := s.cursors.Encode(pagination.Payload{Resource: "artifact-history", Limit: limit, Sort: "activation-desc", Filters: filters, Last: strconv.FormatInt(last.ActivationSequence, 10), Snapshot: strconv.FormatInt(result.Current.SnapshotSequence, 10)})
+		token, encodeErr := s.cursors.Encode(pagination.Payload{
+			Resource: "artifact-history",
+			Limit:    limit,
+			Sort:     "activation-desc",
+			Filters:  filters,
+			Last:     strconv.FormatInt(last.ActivationSequence, 10),
+			Snapshot: strconv.FormatInt(result.Current.SnapshotSequence, 10),
+		})
 		if encodeErr != nil {
 			s.writeArtifactError(c, postgres.ErrInconsistentState, LogicalArtifactNotFound)
 			return
@@ -202,6 +246,7 @@ func (s *Server) artifactHistory(c *gin.Context) {
 			},
 		})
 	}
+	// History spans releases, so expose the current snapshot without selecting one release in response headers.
 	s.writeJSON(c, http.StatusOK, result.Current.SchemaVersion, "", v1.Page[v1.ArtifactHistoryItem]{
 		SchemaVersion: result.Current.SchemaVersion,
 		Items:         responseItems,
@@ -212,16 +257,19 @@ func (s *Server) artifactHistory(c *gin.Context) {
 
 // validKind accepts only artifact kinds defined by the registry contract.
 func validKind(value string) bool {
+	// Compare exact contract values rather than normalizing caller input.
 	return value == "schema" || value == "context" || value == "source-mapping"
 }
 
 // releaseArtifact serves complete metadata for one exact release-selected logical artifact.
 func (s *Server) releaseArtifact(c *gin.Context) {
+	// Reject malformed coordinates before resolving the selected release's logical artifact.
 	version, kind, artifactType := c.Param("schemaVersion"), c.Param("kind"), c.Param("artifactType")
 	if !artifactmodel.ValidVersion(version) || !validKind(kind) || !artifactmodel.ValidLogicalType(artifactType) {
 		s.writeArtifactValidationError(c, invalidArtifactPathCode(kind))
 		return
 	}
+	// Load complete relationship metadata and distinguish absent selections from absent releases.
 	value, err := s.artifacts.ReleaseDescriptor(c.Request.Context(), version, kind, artifactType)
 	if err != nil {
 		s.writeArtifactError(c, err, ArtifactNotInRelease)
@@ -232,11 +280,13 @@ func (s *Server) releaseArtifact(c *gin.Context) {
 
 // artifactMetadata serves activated-reachable revision metadata without release-dependent links.
 func (s *Server) artifactMetadata(c *gin.Context) {
+	// Validate immutable identity before requesting activated-reachable metadata.
 	revision := c.Param("artifactRevision")
 	if !artifactmodel.ValidRevision(revision) {
 		s.writeArtifactValidationError(c, InvalidRequest)
 		return
 	}
+	// Resolve the descriptor without selecting a release or adding release-dependent relationship links.
 	value, err := s.artifacts.ImmutableDescriptor(c.Request.Context(), revision)
 	if err != nil {
 		s.writeArtifactError(c, err, ArtifactNotFound)
@@ -247,6 +297,7 @@ func (s *Server) artifactMetadata(c *gin.Context) {
 
 // artifactPayload serves exact immutable payload bytes for a visible artifact revision.
 func (s *Server) artifactPayload(c *gin.Context) {
+	// Reject unsafe revisions before loading visible, verified immutable payload bytes.
 	revision := c.Param("artifactRevision")
 	if !artifactmodel.ValidRevision(revision) {
 		s.writeArtifactValidationError(c, InvalidRequest)
@@ -257,11 +308,17 @@ func (s *Server) artifactPayload(c *gin.Context) {
 		s.writeArtifactError(c, err, ArtifactNotFound)
 		return
 	}
-	s.writeArtifactBytes(c, value.Current.SchemaVersion, "", v1.ArtifactBytes{MediaType: value.Value.Payload.MediaType, Digest: value.Value.Payload.Digest, Bytes: value.Value.Payload.Bytes, Revision: value.Value.Revision})
+	s.writeArtifactBytes(c, value.Current.SchemaVersion, "", v1.ArtifactBytes{
+		MediaType: value.Value.Payload.MediaType,
+		Digest:    value.Value.Payload.Digest,
+		Bytes:     value.Value.Payload.Bytes,
+		Revision:  value.Value.Revision,
+	})
 }
 
 // artifactResource verifies artifact visibility and resource ownership before serving exact named resource bytes.
 func (s *Server) artifactResource(c *gin.Context) {
+	// Validate both path coordinates before checking the owning artifact's visibility.
 	revision, name := c.Param("artifactRevision"), c.Param("resourceName")
 	if !artifactmodel.ValidRevision(revision) || !artifactmodel.ValidResourceName(name) {
 		s.writeArtifactValidationError(c, InvalidRequest)
@@ -271,20 +328,29 @@ func (s *Server) artifactResource(c *gin.Context) {
 		s.writeArtifactError(c, err, ArtifactNotFound)
 		return
 	}
+	// Resolve named content only after owner visibility succeeds, retaining the resource-specific absence code.
 	value, err := s.artifacts.GetResource(c.Request.Context(), revision, name)
 	if err != nil {
 		s.writeArtifactError(c, err, ResourceNotFound)
 		return
 	}
+	// Reject cross-artifact resource evidence before publishing identity headers or content.
 	if err := artifact.EnsureResourceOwner(value.Value, revision); err != nil {
 		s.writeArtifactError(c, err, ResourceNotFound)
 		return
 	}
-	s.writeArtifactBytes(c, value.Current.SchemaVersion, "", v1.ArtifactBytes{MediaType: value.Value.MediaType, Digest: value.Value.Digest, Bytes: value.Value.Bytes, Revision: revision, ResourceName: value.Value.Name})
+	s.writeArtifactBytes(c, value.Current.SchemaVersion, "", v1.ArtifactBytes{
+		MediaType:    value.Value.MediaType,
+		Digest:       value.Value.Digest,
+		Bytes:        value.Value.Bytes,
+		Revision:     revision,
+		ResourceName: value.Value.Name,
+	})
 }
 
 // canonicalResource serves payload bytes only when all canonical-path coordinates match the immutable artifact identity.
 func (s *Server) canonicalResource(c *gin.Context) {
+	// Distinguish unsupported kinds from other malformed canonical coordinates.
 	kind, artifactType, revision := c.Param("kind"), c.Param("artifactType"), c.Param("artifactRevision")
 	if !validKind(kind) {
 		s.writeArtifactValidationError(c, UnsupportedArtifactKind)
@@ -296,17 +362,25 @@ func (s *Server) canonicalResource(c *gin.Context) {
 	}
 	value, err := s.artifacts.GetArtifact(c.Request.Context(), revision)
 	if err == nil {
+		// Reachability alone is insufficient; every canonical coordinate must match the immutable identity.
 		err = artifact.ValidateCanonical(value.Value, kind, artifactType, revision)
 	}
 	if err != nil {
 		s.writeArtifactError(c, err, ArtifactNotFound)
 		return
 	}
-	s.writeArtifactBytes(c, value.Current.SchemaVersion, "", v1.ArtifactBytes{MediaType: value.Value.Payload.MediaType, Digest: value.Value.Payload.Digest, Bytes: value.Value.Payload.Bytes, Revision: revision})
+
+	s.writeArtifactBytes(c, value.Current.SchemaVersion, "", v1.ArtifactBytes{
+		MediaType: value.Value.Payload.MediaType,
+		Digest:    value.Value.Payload.Digest,
+		Bytes:     value.Value.Payload.Bytes,
+		Revision:  revision,
+	})
 }
 
 // resolveURI redirects an exact release-scoped catalog URI to a server-owned immutable content path.
 func (s *Server) resolveURI(c *gin.Context) {
+	// Require one nonempty catalog key and a valid selected release before exact lookup.
 	version := c.Param("schemaVersion")
 	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, "uri")
 	if !artifactmodel.ValidVersion(version) || err != nil || values.Get("uri") == "" {
@@ -328,6 +402,8 @@ func (s *Server) resolveURI(c *gin.Context) {
 		s.writeArtifactError(c, postgres.ErrInconsistentState, URINotInRelease)
 		return
 	}
+
+	// Bind conditional redirect validation to both the selected catalog entry and the escaped destination.
 	catalog, _ := json.Marshal(value.Value)
 	if err := WriteRedirect(c.Writer, Redirect{Location: location, Schema: value.Current.SchemaVersion, Selected: version, IfNoneMatch: c.GetHeader("If-None-Match"), CatalogEntry: catalog}); err != nil && !c.Writer.Written() {
 		s.writeArtifactError(c, err, URINotInRelease)
@@ -336,15 +412,29 @@ func (s *Server) resolveURI(c *gin.Context) {
 
 // writeArtifactBytes negotiates content and attaches artifact identity and integrity headers before writing a complete representation.
 func (s *Server) writeArtifactBytes(c *gin.Context, schema, selected string, value v1.ArtifactBytes) {
+	// Reject unsupported media preferences before attaching content identity metadata.
 	if _, ok := NegotiateMediaType(c.GetHeader("Accept"), value.MediaType); !ok {
 		s.writeReleaseErrorResponse(c, NotAcceptable, 0, ErrorMetadata{SchemaVersion: schema, SelectedSchemaVersion: selected})
 		return
 	}
+	// Add ownership headers before the shared writer handles coding, validators, and HEAD suppression.
 	c.Writer.Header().Set("Artifact-Revision", value.Revision)
 	if value.ResourceName != "" {
 		c.Writer.Header().Set("Resource-Name", value.ResourceName)
 	}
-	if err := WriteRepresentation(c.Writer, Representation{Status: http.StatusOK, MediaType: value.MediaType, Body: value.Bytes, Schema: schema, Selected: selected, Digest: value.Digest, Method: c.Request.Method, AcceptCoding: c.GetHeader("Accept-Encoding"), Context: c.Request.Context(), IfNoneMatch: c.GetHeader("If-None-Match")}); err != nil && !c.Writer.Written() {
+	representation := Representation{
+		Status:       http.StatusOK,
+		MediaType:    value.MediaType,
+		Body:         value.Bytes,
+		Schema:       schema,
+		Selected:     selected,
+		Digest:       value.Digest,
+		Method:       c.Request.Method,
+		AcceptCoding: c.GetHeader("Accept-Encoding"),
+		Context:      c.Request.Context(),
+		IfNoneMatch:  c.GetHeader("If-None-Match"),
+	}
+	if err := WriteRepresentation(c.Writer, representation); err != nil && !c.Writer.Written() {
 		s.writeArtifactError(c, err, ArtifactNotFound)
 		return
 	}
@@ -352,11 +442,13 @@ func (s *Server) writeArtifactBytes(c *gin.Context, schema, selected string, val
 
 // descriptor delegates validated artifact metadata to the shared wire-model builder.
 func descriptor(value model.Descriptor, selected string) v1.ArtifactDescriptor {
+	// Keep artifact routes aligned with the shared descriptor contract instead of duplicating link construction.
 	return BuildDescriptor(value, selected)
 }
 
 // invalidArtifactPathCode distinguishes an unsupported kind from other malformed artifact coordinates.
 func invalidArtifactPathCode(kind string) ErrorCode {
+	// Give unsupported kinds their specific code; other invalid coordinates share the malformed-request code.
 	if !validKind(kind) {
 		return UnsupportedArtifactKind
 	}
@@ -365,6 +457,7 @@ func invalidArtifactPathCode(kind string) ErrorCode {
 
 // validSchemaClass accepts the canonical schema classes and source-record class defined by the artifact contract.
 func validSchemaClass(value string) bool {
+	// Accept only exact schema classifications defined by the registry contract.
 	switch value {
 	case "entity-type", "identifier-type", "edge-type", "source-record":
 		return true
@@ -375,11 +468,13 @@ func validSchemaClass(value string) bool {
 
 // writeArtifactValidationError applies registry-availability precedence to artifact request validation failures.
 func (s *Server) writeArtifactValidationError(c *gin.Context, code ErrorCode) {
+	// Reuse release discovery so registry availability takes precedence over application-level validation failures.
 	s.writeReleaseValidationError(c, code)
 }
 
 // writeArtifactError distinguishes missing releases, missing route-specific items, and integrity failures while preserving resolved versions.
 func (s *Server) writeArtifactError(c *gin.Context, err error, notFound ErrorCode) {
+	// Separate release absence, route-specific item absence, and corruption before shared operational handling.
 	var code ErrorCode
 	switch {
 	case errors.Is(err, artifact.ErrReleaseNotFound):
@@ -392,6 +487,7 @@ func (s *Server) writeArtifactError(c *gin.Context, err error, notFound ErrorCod
 		s.writeReleaseError(c, err)
 		return
 	}
+	// Preserve only version coordinates already resolved by the failing service request.
 	current, selected, ok := release.RequestMetadata(err)
 	metadata := ErrorMetadata{}
 	if ok {

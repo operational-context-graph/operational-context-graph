@@ -9,16 +9,18 @@ import (
 // NegotiateMediaType selects the first available representation with the best
 // client quality. An absent Accept header accepts every available type.
 func NegotiateMediaType(accept string, available ...string) (string, bool) {
+	// With no preferences, retain server ordering and reject only an empty representation set.
 	if strings.TrimSpace(accept) == "" {
 		if len(available) == 0 {
 			return "", false
 		}
 		return available[0], true
 	}
+	// Resolve the most specific applicable range for each offered representation before comparing client quality.
 	bestType, bestQuality := "", -1.0
 	for _, candidate := range available {
 		candidateQuality, candidateSpecificity := -1.0, -1
-		for _, rangeValue := range strings.Split(accept, ",") {
+		for rangeValue := range strings.SplitSeq(accept, ",") {
 			mediaType, parameters, err := mime.ParseMediaType(strings.TrimSpace(rangeValue))
 			if err != nil {
 				continue
@@ -40,6 +42,7 @@ func NegotiateMediaType(accept string, available ...string) (string, bool) {
 			bestType, bestQuality = candidate, candidateQuality
 		}
 	}
+	// Nonpositive quality excludes every candidate; equal acceptable qualities retain the first server offer.
 	if bestQuality <= 0 {
 		return "", false
 	}
@@ -48,6 +51,7 @@ func NegotiateMediaType(accept string, available ...string) (string, bool) {
 
 // mediaRangeSpecificity ranks exact, type-wildcard, and universal matches, returning -1 when no match exists.
 func mediaRangeSpecificity(mediaRange, candidate string) int {
+	// Rank universal, type-wide, and exact ranges so narrower exclusions can override broader acceptance.
 	if mediaRange == "*/*" {
 		return 0
 	}

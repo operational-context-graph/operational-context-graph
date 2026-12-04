@@ -22,6 +22,7 @@ var errInvalidRequest = errors.New("invalid request")
 // ValidateRequestMetadata rejects malformed and over-budget read requests
 // before route-specific parsing or database acquisition.
 func ValidateRequestMetadata(request *http.Request) error {
+	// Bound the request target and restrict methods before inspecting bodies or headers.
 	if request == nil || len(request.RequestURI) > maxRequestTargetBytes {
 		return errInvalidRequest
 	}
@@ -32,17 +33,20 @@ func ValidateRequestMetadata(request *http.Request) error {
 		// Inspect body presence, not only Content-Length; unknown-length bodies still violate the read-only request contract.
 		return errInvalidRequest
 	}
+
+	// Read-only requests cannot introduce transfer framing or nonidentity content codings.
 	if len(request.TransferEncoding) > 0 {
 		return errInvalidRequest
 	}
 	for _, contentEncoding := range request.Header.Values("Content-Encoding") {
 		// Check every field value so an initial identity coding cannot conceal another unsupported coding.
-		for _, coding := range strings.Split(contentEncoding, ",") {
+		for coding := range strings.SplitSeq(contentEncoding, ",") {
 			if coding = strings.TrimSpace(coding); coding != "" && !strings.EqualFold(coding, "identity") {
 				return errInvalidRequest
 			}
 		}
 	}
+	// Enforce individual field and aggregate decoded-header budgets across repeated field values.
 	total := 0
 	for name, values := range request.Header {
 		for _, value := range values {
@@ -66,6 +70,7 @@ func ValidateQuery(values url.Values, allowed ...string) error {
 	for _, name := range allowed {
 		permitted[name] = struct{}{}
 	}
+	// Validate the parsed multimap without silently selecting one duplicate value or discarding unknown names.
 	for name, entries := range values {
 		if _, ok := permitted[name]; !ok || len(entries) != 1 || entries[0] == "" || len(entries[0]) > maxQueryValueBytes {
 			return errInvalidRequest
@@ -77,10 +82,12 @@ func ValidateQuery(values url.Values, allowed ...string) error {
 // ParseAndValidateQuery rejects malformed percent escapes before validating the
 // decoded values that route handlers consume.
 func ParseAndValidateQuery(raw string, allowed ...string) (url.Values, error) {
+	// Reject decoding errors rather than accepting the partial values returned by the URL parser.
 	values, err := url.ParseQuery(raw)
 	if err != nil {
 		return nil, errInvalidRequest
 	}
+	// Apply route-specific names and decoded-value bounds only after complete parsing succeeds.
 	if err := ValidateQuery(values, allowed...); err != nil {
 		return nil, err
 	}
@@ -89,6 +96,7 @@ func ParseAndValidateQuery(raw string, allowed ...string) (url.Values, error) {
 
 // ValidateEnum accepts only one of the route-defined values.
 func ValidateEnum(value string, allowed ...string) error {
+	// Match exact caller-provided contract values without case folding or fallback defaults.
 	if slices.Contains(allowed, value) {
 		return nil
 	}
@@ -97,6 +105,7 @@ func ValidateEnum(value string, allowed ...string) error {
 
 // ValidateIdentifier checks a route identifier without accepting dot segments.
 func ValidateIdentifier(value string) error {
+	// Reuse artifact revision syntax, including its length, character, and dot-segment restrictions.
 	if !artifact.ValidRevision(value) {
 		return errInvalidRequest
 	}
@@ -105,6 +114,7 @@ func ValidateIdentifier(value string) error {
 
 // ValidateResourceName checks a route resource name.
 func ValidateResourceName(value string) error {
+	// Delegate resource-specific syntax rather than applying the more restrictive logical-type rules.
 	if !artifact.ValidResourceName(value) {
 		return errInvalidRequest
 	}

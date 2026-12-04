@@ -81,6 +81,7 @@ type lifecycleReader struct{ snapshot release.Snapshot }
 
 // Read exposes the decorated fixture snapshot through the normal release and artifact service callback contract.
 func (r lifecycleReader) Read(ctx context.Context, fn func(context.Context, release.Snapshot) error) error {
+	// Preserve production callback and context propagation while substituting a deterministically instrumented snapshot.
 	return fn(ctx, r.snapshot)
 }
 
@@ -93,15 +94,31 @@ func (r lifecycleReader) Read(ctx context.Context, fn func(context.Context, rele
 // bounded drain, the admission slot is released, the readiness checker is closed, and no controlled read-model
 // state changes.
 func TestSIGTERMShutdownCancelsInFlightReads(t *testing.T) {
+	// Exercise each cancellation boundary through the production router and a real loopback transport.
 	for _, test := range []struct {
 		name             string
 		path             string
 		artifactRevision string
 		resourceRevision string
 	}{
-		{"direct package assembly", "/v1/releases/1.0.0/source-mappings/device-mapping/package", "", "rev-mapping"},
-		{"package page assembly", "/v1/releases/1.0.0/schemas/device/source-mappings/packages", "", "rev-mapping"},
-		{"exact byte transfer", "/v1/artifacts/rev-schema", "rev-schema", ""},
+		{
+			"direct package assembly",
+			"/v1/releases/1.0.0/source-mappings/device-mapping/package",
+			"",
+			"rev-mapping",
+		},
+		{
+			"package page assembly",
+			"/v1/releases/1.0.0/schemas/device/source-mappings/packages",
+			"",
+			"rev-mapping",
+		},
+		{
+			"exact byte transfer",
+			"/v1/artifacts/rev-schema",
+			"rev-schema",
+			"",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := conformanceFixture(t)
@@ -111,7 +128,12 @@ func TestSIGTERMShutdownCancelsInFlightReads(t *testing.T) {
 				started: make(chan struct{}), canceled: make(chan struct{}),
 			}
 			checker := &fakeChecker{}
-			server := NewWithServices(testConfig(), checker, release.New(lifecycleReader{snapshot: blocking}), artifact.New(lifecycleReader{snapshot: blocking}))
+			server := NewWithServices(
+				testConfig(),
+				checker,
+				release.New(lifecycleReader{snapshot: blocking}),
+				artifact.New(lifecycleReader{snapshot: blocking}),
+			)
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			require.NoError(t, err)
 			ctx, sigterm := context.WithCancel(context.Background())
@@ -131,6 +153,7 @@ func TestSIGTERMShutdownCancelsInFlightReads(t *testing.T) {
 					_ = response.Body.Close()
 				}
 			}()
+			// Synchronize shutdown with active storage work, then wait for request cancellation before asserting resource cleanup.
 			<-blocking.started
 			sigterm()
 			<-blocking.canceled
@@ -151,12 +174,18 @@ func TestSIGTERMShutdownCancelsInFlightReads(t *testing.T) {
 // The test stops the real listener only after all responses complete. The fixture copy confirms that successful
 // reads, response generation, and normal shutdown do not mutate the pre-populated registry model.
 func TestSIGTERMShutdownPreservesReadOnlyResponses(t *testing.T) {
+	// Save controlled state before starting a real server with enough capacity for successful package and exact-byte reads.
 	fixture := conformanceFixture(t)
 	before := cloneConformanceFixture(t, fixture)
 	checker := &fakeChecker{}
 	cfg := testConfig()
 	cfg.Admission.MaxInFlight = 8
-	server := NewWithServices(cfg, checker, release.New(artifactTestReader{snapshot: fixture}), artifact.New(artifactTestReader{snapshot: fixture}))
+	server := NewWithServices(
+		cfg,
+		checker,
+		release.New(artifactTestReader{snapshot: fixture}),
+		artifact.New(artifactTestReader{snapshot: fixture}),
+	)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -164,6 +193,7 @@ func TestSIGTERMShutdownPreservesReadOnlyResponses(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- server.RunListener(ctx, listener) }()
 
+	// Disable automatic decompression so assertions inspect the server's selected gzip representation explicitly.
 	client := &http.Client{Transport: &http.Transport{DisableCompression: true}, Timeout: time.Second}
 	baseURL := "http://" + listener.Addr().String()
 	for _, path := range []string{
@@ -186,6 +216,7 @@ func TestSIGTERMShutdownPreservesReadOnlyResponses(t *testing.T) {
 		assert.Contains(t, string(body), `"schemaVersion":"1.0.0"`)
 	}
 
+	// Check uncoded exact artifact bytes separately from generated package representations.
 	response, err := client.Get(baseURL + "/v1/artifacts/rev-schema")
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, response.StatusCode)
@@ -194,6 +225,7 @@ func TestSIGTERMShutdownPreservesReadOnlyResponses(t *testing.T) {
 	require.NoError(t, response.Body.Close())
 	assert.Equal(t, []byte(`{"type":"object"}`), body)
 
+	// Stop only after successful responses finish, then verify resource cleanup and unchanged repository state.
 	sigterm()
 	require.NoError(t, <-done)
 	assert.Empty(t, server.admission, "shutdown must release every admission slot")
@@ -207,6 +239,7 @@ func TestSIGTERMShutdownPreservesReadOnlyResponses(t *testing.T) {
 // request context. The admission assertion confirms that the disconnected request cannot retain process-wide
 // API capacity.
 func TestClientDisconnectCancelsInFlightPackageAssembly(t *testing.T) {
+	// Block one named program load while keeping the server lifetime independent from client connection closure.
 	fixture := conformanceFixture(t)
 	blocking := &blockingLifecycleSnapshot{
 		Snapshot: fixture, resourceRevision: "rev-mapping", started: make(chan struct{}), canceled: make(chan struct{}),
@@ -223,6 +256,7 @@ func TestClientDisconnectCancelsInFlightPackageAssembly(t *testing.T) {
 	require.NoError(t, err)
 	_, err = connection.Write([]byte("GET /v1/releases/1.0.0/source-mappings/device-mapping/package HTTP/1.1\r\nHost: registry.test\r\n\r\n"))
 	require.NoError(t, err)
+	// Close transport only after package assembly starts, proving disconnect cancellation reaches active repository work.
 	<-blocking.started
 	require.NoError(t, connection.Close())
 	select {

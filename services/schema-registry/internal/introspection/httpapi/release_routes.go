@@ -20,9 +20,11 @@ import (
 
 // registerReleaseRoutes installs GET and HEAD discovery routes when a release service exists.
 func (s *Server) registerReleaseRoutes() {
+	// Omit discovery endpoints when release storage is unavailable to this server instance.
 	if s.releases == nil {
 		return
 	}
+	// Register paired methods against identical handlers to preserve validation and header parity.
 	for _, route := range []struct {
 		path    string
 		handler gin.HandlerFunc
@@ -40,11 +42,13 @@ func (s *Server) registerReleaseRoutes() {
 
 // registry serves current release identity and server-owned discovery links from one read snapshot.
 func (s *Server) registry(c *gin.Context) {
+	// Resolve current identity and digest through one service read boundary.
 	value, err := s.releases.Discovery(c.Request.Context())
 	if err != nil {
 		s.writeReleaseError(c, err)
 		return
 	}
+	// Build links from the resolved version rather than request authority or a later pointer lookup.
 	version := value.Current.SchemaVersion
 	s.writeJSON(c, http.StatusOK, version, "", v1.Registry{
 		SchemaVersion:  version,
@@ -55,6 +59,7 @@ func (s *Server) registry(c *gin.Context) {
 
 // defaultDiscoveryLinks builds relative discovery paths for a validated current schema version.
 func defaultDiscoveryLinks(version string) v1.Links {
+	// Keep every discovery destination relative and anchored to the validated release identity.
 	return v1.Links{
 		v1.LinkTypeSelf:           "/v1/registry",
 		v1.LinkTypeRelease:        "/v1/releases/" + version,
@@ -68,6 +73,7 @@ func defaultDiscoveryLinks(version string) v1.Links {
 
 // listReleases serves a descending activation page bound to the cursor's original snapshot ceiling.
 func (s *Server) listReleases(c *gin.Context) {
+	// Reject unknown, duplicate, or malformed query parameters before applying page-size bounds.
 	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, "limit", "cursor")
 	if err != nil {
 		s.writeReleaseValidationError(c, InvalidQueryParameter)
@@ -81,9 +87,13 @@ func (s *Server) listReleases(c *gin.Context) {
 			return
 		}
 	}
+	// Restore the exclusive last sequence and inclusive activation ceiling from a matching continuation.
 	var before, snapshot *int64
 	if token := values.Get("cursor"); token != "" {
-		payload, decodeErr := s.cursors.Decode(token, pagination.Payload{Resource: "releases", Limit: limit, Sort: "activation-desc", Filters: map[string]string{}})
+		payload, decodeErr := s.cursors.Decode(
+			token,
+			pagination.Payload{Resource: "releases", Limit: limit, Sort: "activation-desc", Filters: map[string]string{}},
+		)
 		if decodeErr != nil {
 			s.writeCursorError(c, decodeErr)
 			return
@@ -96,16 +106,25 @@ func (s *Server) listReleases(c *gin.Context) {
 		}
 		before, snapshot = &last, &ceiling
 	}
+	// Request a bounded lookahead while retaining the continuation's original snapshot coordinates.
 	page, err := s.releases.List(c.Request.Context(), before, snapshot, limit+1)
 	// One extra row detects continuation without exposing it in the returned page.
 	if err != nil {
 		s.writeReleaseError(c, err)
 		return
 	}
+	// Generate continuation from the final returned release and trim the extra detection row.
 	next := (*string)(nil)
 	if len(page.Items) > limit {
 		item := page.Items[limit-1]
-		token, encodeErr := s.cursors.Encode(pagination.Payload{Resource: "releases", Limit: limit, Sort: "activation-desc", Filters: map[string]string{}, Last: strconv.FormatInt(item.ActivationSequence, 10), Snapshot: strconv.FormatInt(page.Current.SnapshotSequence, 10)})
+		token, encodeErr := s.cursors.Encode(pagination.Payload{
+			Resource: "releases",
+			Limit:    limit,
+			Sort:     "activation-desc",
+			Filters:  map[string]string{},
+			Last:     strconv.FormatInt(item.ActivationSequence, 10),
+			Snapshot: strconv.FormatInt(page.Current.SnapshotSequence, 10),
+		})
 		if encodeErr != nil {
 			s.writeReleaseError(c, postgres.ErrInconsistentState)
 			return
@@ -113,6 +132,7 @@ func (s *Server) listReleases(c *gin.Context) {
 		next = &token
 		page.Items = page.Items[:limit]
 	}
+	// Collection items retain compatibility but omit complete change summaries to keep the page concise.
 	items := make([]v1.Release, 0, len(page.Items))
 	for _, item := range page.Items {
 		items = append(items, releaseItem(item, false))
@@ -127,6 +147,7 @@ func (s *Server) listReleases(c *gin.Context) {
 
 // releaseDescriptor serves selected release metadata, including its authoritative change summary when present.
 func (s *Server) releaseDescriptor(c *gin.Context) {
+	// Validate selected identity before loading authoritative release metadata.
 	version := c.Param("schemaVersion")
 	if !artifactmodel.ValidVersion(version) {
 		s.writeReleaseValidationError(c, InvalidRequest)
@@ -137,11 +158,13 @@ func (s *Server) releaseDescriptor(c *gin.Context) {
 		s.writeReleaseError(c, err)
 		return
 	}
+	// Include the complete stored change summary only for the individual descriptor.
 	s.writeJSON(c, http.StatusOK, value.Current.SchemaVersion, version, releaseItem(value.Release, true))
 }
 
 // releaseManifest serves validated canonical manifest bytes with their stored digest and negotiated content coding.
 func (s *Server) releaseManifest(c *gin.Context) {
+	// Resolve a syntactically valid selected release before interpreting or negotiating its stored manifest.
 	version := c.Param("schemaVersion")
 	if !artifactmodel.ValidVersion(version) {
 		s.writeReleaseValidationError(c, InvalidRequest)
@@ -152,21 +175,45 @@ func (s *Server) releaseManifest(c *gin.Context) {
 		s.writeReleaseError(c, err)
 		return
 	}
+	// Invalid authoritative bytes indicate corruption, even when the caller rejects the manifest media type.
 	if _, err = manifestmodel.Parse(value.Release.ManifestBytes); err != nil {
-		s.writeReleaseErrorResponse(c, InconsistentRegistryState, 0, ErrorMetadata{SchemaVersion: value.Current.SchemaVersion, SelectedSchemaVersion: version})
+		s.writeReleaseErrorResponse(c, InconsistentRegistryState, 0, ErrorMetadata{
+			SchemaVersion:         value.Current.SchemaVersion,
+			SelectedSchemaVersion: version,
+		})
 		return
 	}
 	if _, ok := NegotiateMediaType(c.GetHeader("Accept"), manifestmodel.MediaType); !ok {
-		s.writeReleaseErrorResponse(c, NotAcceptable, 0, ErrorMetadata{SchemaVersion: value.Current.SchemaVersion, SelectedSchemaVersion: version})
+		s.writeReleaseErrorResponse(c, NotAcceptable, 0, ErrorMetadata{
+			SchemaVersion:         value.Current.SchemaVersion,
+			SelectedSchemaVersion: version,
+		})
 		return
 	}
-	if err := WriteRepresentation(c.Writer, Representation{Status: http.StatusOK, MediaType: manifestmodel.MediaType, Body: value.Release.ManifestBytes, Schema: value.Current.SchemaVersion, Selected: version, Digest: value.Release.ManifestDigest, DigestHeader: "Manifest-Digest", Method: c.Request.Method, AcceptCoding: c.GetHeader("Accept-Encoding"), Context: c.Request.Context(), IfNoneMatch: c.GetHeader("If-None-Match")}); err != nil && !c.Writer.Written() {
-		s.writeReleaseRepresentationError(c, ErrorMetadata{SchemaVersion: value.Current.SchemaVersion, SelectedSchemaVersion: version})
+	representation := Representation{
+		Status:       http.StatusOK,
+		MediaType:    manifestmodel.MediaType,
+		Body:         value.Release.ManifestBytes,
+		Schema:       value.Current.SchemaVersion,
+		Selected:     version,
+		Digest:       value.Release.ManifestDigest,
+		DigestHeader: "Manifest-Digest",
+		Method:       c.Request.Method,
+		AcceptCoding: c.GetHeader("Accept-Encoding"),
+		Context:      c.Request.Context(),
+		IfNoneMatch:  c.GetHeader("If-None-Match"),
+	}
+	if err := WriteRepresentation(c.Writer, representation); err != nil && !c.Writer.Written() {
+		s.writeReleaseRepresentationError(c, ErrorMetadata{
+			SchemaVersion:         value.Current.SchemaVersion,
+			SelectedSchemaVersion: version,
+		})
 	}
 }
 
 // changes validates comparison endpoints and serves their net change summary rather than intermediate changes.
 func (s *Server) changes(c *gin.Context) {
+	// Require two valid endpoints before the service establishes ancestry and computes their net difference.
 	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, "from", "to")
 	if err != nil || values.Get("from") == "" || values.Get("to") == "" || !artifactmodel.ValidVersion(values.Get("from")) || !artifactmodel.ValidVersion(values.Get("to")) {
 		s.writeReleaseValidationError(c, InvalidQueryParameter)
@@ -177,15 +224,20 @@ func (s *Server) changes(c *gin.Context) {
 		s.writeReleaseError(c, err)
 		return
 	}
+	// Expose the net comparison with endpoint links, not a concatenation of intermediate release summaries.
 	body := buildChanges(values.Get("from"), values.Get("to"), changeSet)
 	s.writeJSON(c, http.StatusOK, current.SchemaVersion, "", body)
 }
 
 // releaseItem builds release metadata and compatibility, optionally retaining the complete stored change summary.
 func releaseItem(item model.Release, includeChanges bool) v1.Release {
+	// Include predecessor identity only when both version and digest evidence are present.
 	var previous *v1.ReleaseReference
 	if item.PreviousSchemaVersion != nil && item.PreviousManifestDigest != nil {
-		previous = &v1.ReleaseReference{SchemaVersion: *item.PreviousSchemaVersion, ManifestDigest: *item.PreviousManifestDigest}
+		previous = &v1.ReleaseReference{
+			SchemaVersion:  *item.PreviousSchemaVersion,
+			ManifestDigest: *item.PreviousManifestDigest,
+		}
 	}
 	result := v1.Release{
 		SchemaVersion:   item.SchemaVersion,
@@ -201,6 +253,7 @@ func releaseItem(item model.Release, includeChanges bool) v1.Release {
 		},
 	}
 
+	// Extract compatibility from valid stored summaries and copy raw changes only when the caller requests them.
 	if len(item.Changes) > 0 {
 		var changes v1.Changes
 		if json.Unmarshal(item.Changes, &changes) == nil {
@@ -215,6 +268,7 @@ func releaseItem(item model.Release, includeChanges bool) v1.Release {
 
 // buildChanges projects net changes into the wire contract with endpoint links and nonnil change collections.
 func buildChanges(from, to string, value manifestmodel.Changes) v1.Changes {
+	// Allocate every change family explicitly so empty collections serialize as arrays rather than null.
 	result := v1.Changes{
 		FromSchemaVersion:     from,
 		ToSchemaVersion:       to,
@@ -226,6 +280,7 @@ func buildChanges(from, to string, value manifestmodel.Changes) v1.Changes {
 		Links:                 v1.Links{v1.LinkTypeFrom: "/v1/releases/" + from, v1.LinkTypeTo: "/v1/releases/" + to},
 	}
 
+	// Preserve operation, identity, revisions, and impact without recalculating the service's classification.
 	for _, change := range value.Artifacts {
 		artifactChange := v1.ArtifactChange{
 			Operation:      change.Operation,
@@ -238,6 +293,7 @@ func buildChanges(from, to string, value manifestmodel.Changes) v1.Changes {
 		result.Artifacts = append(result.Artifacts, artifactChange)
 	}
 
+	// Project relationship changes separately from artifact content changes.
 	for _, change := range value.SchemaContextBindings {
 		schemaContextBindingChange := v1.SchemaContextBindingChange{
 			Operation:       change.Operation,
@@ -247,6 +303,7 @@ func buildChanges(from, to string, value manifestmodel.Changes) v1.Changes {
 		}
 		result.SchemaContextBindings = append(result.SchemaContextBindings, schemaContextBindingChange)
 	}
+	// Retain resource coordinates so same-revision URI retargeting remains observable.
 	for _, change := range value.URICatalog {
 		uriChange := v1.URIChange{
 			Operation:      change.Operation,
@@ -259,6 +316,7 @@ func buildChanges(from, to string, value manifestmodel.Changes) v1.Changes {
 		}
 		result.URICatalog = append(result.URICatalog, uriChange)
 	}
+	// Expose logical placement changes without deployment-specific storage details.
 	for _, change := range value.StorageCatalog {
 		storageChange := v1.StorageChange{
 			Operation:    change.Operation,
@@ -274,32 +332,48 @@ func buildChanges(from, to string, value manifestmodel.Changes) v1.Changes {
 
 // writeJSON negotiates and marshals JSON before committing a response with resolved version metadata.
 func (s *Server) writeJSON(c *gin.Context, status int, schema, selected string, value any) {
+	// Complete media negotiation before serialization or success commitment.
 	if _, ok := NegotiateMediaType(c.GetHeader("Accept"), "application/json"); !ok {
 		s.writeReleaseErrorResponse(c, NotAcceptable, 0, ErrorMetadata{SchemaVersion: schema, SelectedSchemaVersion: selected})
 		return
 	}
+	// Marshal the entire model before the shared writer handles compression, conditional requests, and HEAD.
 	body, err := json.Marshal(value)
 	if err != nil {
 		s.writeReleaseErrorResponse(c, InconsistentRegistryState, 0, ErrorMetadata{SchemaVersion: schema, SelectedSchemaVersion: selected})
 		return
 	}
-	if err := WriteRepresentation(c.Writer, Representation{Status: status, MediaType: "application/json", Body: body, Schema: schema, Selected: selected, Method: c.Request.Method, AcceptCoding: c.GetHeader("Accept-Encoding"), Context: c.Request.Context(), IfNoneMatch: c.GetHeader("If-None-Match")}); err != nil && !c.Writer.Written() {
+	representation := Representation{
+		Status:       status,
+		MediaType:    "application/json",
+		Body:         body,
+		Schema:       schema,
+		Selected:     selected,
+		Method:       c.Request.Method,
+		AcceptCoding: c.GetHeader("Accept-Encoding"),
+		Context:      c.Request.Context(),
+		IfNoneMatch:  c.GetHeader("If-None-Match"),
+	}
+	if err := WriteRepresentation(c.Writer, representation); err != nil && !c.Writer.Written() {
 		s.writeReleaseRepresentationError(c, ErrorMetadata{SchemaVersion: schema, SelectedSchemaVersion: selected})
 	}
 }
 
 // writeReleaseRepresentationError reports a precommit representation failure without losing resolved version headers.
 func (s *Server) writeReleaseRepresentationError(c *gin.Context, metadata ErrorMetadata) {
+	// Convert precommit construction failures into a stable integrity error with already-resolved version headers.
 	s.writeReleaseErrorResponse(c, InconsistentRegistryState, 0, metadata)
 }
 
 // writeCursorError maps cursor failures to a stable validation code without disclosing decoder details.
 func (s *Server) writeCursorError(c *gin.Context, err error) {
+	// Deliberately ignore decoder diagnostics so malformed tokens receive one public validation code.
 	s.writeReleaseValidationError(c, InvalidCursor)
 }
 
 // writeReleaseValidationError resolves current registry availability before returning an application validation error.
 func (s *Server) writeReleaseValidationError(c *gin.Context, code ErrorCode) {
+	// Resolve availability first; malformed application parameters do not override an unavailable current registry.
 	discovery, err := s.releases.Discovery(c.Request.Context())
 	if err != nil {
 		// Admission succeeded, so the current pointer determines the error for
@@ -313,6 +387,7 @@ func (s *Server) writeReleaseValidationError(c *gin.Context, code ErrorCode) {
 
 // writeReleaseErrorResponse preserves snapshot headers and suppresses error bodies for HEAD requests.
 func (s *Server) writeReleaseErrorResponse(c *gin.Context, code ErrorCode, retryAfter time.Duration, metadata ErrorMetadata) {
+	// Preserve GET error status and metadata while suppressing the representation body for HEAD.
 	if c.Request.Method == http.MethodHead {
 		writeHeadError(c.Writer, code, "", nil, retryAfter, metadata)
 		return
@@ -322,6 +397,7 @@ func (s *Server) writeReleaseErrorResponse(c *gin.Context, code ErrorCode, retry
 
 // writeReleaseError maps storage and comparison failures to public codes, retry advice, and resolved snapshot headers.
 func (s *Server) writeReleaseError(c *gin.Context, err error) {
+	// Classify known domain failures without exposing internal causes; unknown operational failures receive retry advice.
 	var code ErrorCode
 	var retryAfter time.Duration
 	switch {
@@ -336,6 +412,7 @@ func (s *Server) writeReleaseError(c *gin.Context, err error) {
 	default:
 		code, retryAfter = RegistryUnavailable, s.cfg.Admission.RetryInterval
 	}
+	// Attach only snapshot coordinates proven before the failure occurred.
 	metadata := ErrorMetadata{}
 	if current, selected, ok := release.RequestMetadata(err); ok {
 		metadata = ErrorMetadata{SchemaVersion: current.SchemaVersion, SelectedSchemaVersion: selected}

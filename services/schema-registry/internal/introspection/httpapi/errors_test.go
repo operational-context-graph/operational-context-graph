@@ -13,6 +13,7 @@ import (
 
 // TestErrorCatalogProducesStableSafeEnvelopes verifies every cataloged code has stable status, safe JSON content, no-cache headers, and appropriate retry advice.
 func TestErrorCatalogProducesStableSafeEnvelopes(t *testing.T) {
+	// Resolve each public definition before exercising status, safe message, cache policy, and retry-header serialization.
 	for _, code := range errorCodes() {
 		definition, ok := errorDefinitionFor(code)
 		require.True(t, ok)
@@ -25,6 +26,7 @@ func TestErrorCatalogProducesStableSafeEnvelopes(t *testing.T) {
 			if definition.status == http.StatusTooManyRequests || definition.status == http.StatusServiceUnavailable {
 				assert.Equal(t, "1", response.Header().Get("Retry-After"))
 			}
+			// Decode the public envelope and ensure internal diagnostic vocabulary never appears in its serialized body.
 			var envelope errorEnvelope
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &envelope))
 			assert.Equal(t, code, envelope.Error.Code)
@@ -37,6 +39,7 @@ func TestErrorCatalogProducesStableSafeEnvelopes(t *testing.T) {
 
 // errorCodes enumerates the public catalog so envelope tests cover every supported protocol error.
 func errorCodes() []ErrorCode {
+	// Keep an explicit catalog inventory so envelope checks cover each supported public identifier.
 	return []ErrorCode{
 		InvalidRequest, InvalidQueryParameter, InvalidFilterCombination,
 		UnsupportedArtifactKind, UnsupportedSchemaClass, InvalidCursor,
@@ -47,8 +50,10 @@ func errorCodes() []ErrorCode {
 	}
 }
 
-// TestWriteErrorMapsUnknownCodeWithoutCauseDisclosure verifies unknown internal codes become safe InternalError responses without exposing the original text.
+// TestWriteErrorMapsUnknownCodeWithoutCauseDisclosure verifies unknown internal codes become safe InternalError
+// responses without exposing the original text.
 func TestWriteErrorMapsUnknownCodeWithoutCauseDisclosure(t *testing.T) {
+	// Supply diagnostic-looking text as an unknown code and require a generic internal-error representation instead.
 	response := httptest.NewRecorder()
 	WriteError(response, "database password SELECT stack trace", "", nil, 0)
 	assert.Equal(t, http.StatusInternalServerError, response.Code)
@@ -56,8 +61,10 @@ func TestWriteErrorMapsUnknownCodeWithoutCauseDisclosure(t *testing.T) {
 	assert.NotContains(t, response.Body.String(), "stack trace")
 }
 
-// TestWriteErrorWithMetadataPreservesResolvedVersions verifies error responses retain safely resolved current and selected version headers.
+// TestWriteErrorWithMetadataPreservesResolvedVersions verifies error responses retain safely resolved current
+// and selected version headers.
 func TestWriteErrorWithMetadataPreservesResolvedVersions(t *testing.T) {
+	// Contrast current-only metadata with fully resolved current and selected release coordinates.
 	t.Parallel()
 	response := httptest.NewRecorder()
 	WriteErrorWithMetadata(response, ReleaseNotFound, "", nil, 0, ErrorMetadata{SchemaVersion: "2.0.0"})
