@@ -112,7 +112,7 @@ application logic without becoming the public HTTP representation.
 The [`internal/storage/postgres`](../internal/storage/postgres) package owns the [pgx](https://pkg.go.dev/github.com/jackc/pgx/v5)
 database connection pool, transaction lifecycle, static parameterized queries, and projection verification.
 
-- `pool.go` configures pooling, switches runtime connections to the read-only `schema_registry_api` database role, and
+- `pool.go` configures pooling, switches runtime connections to the read-only `schema_introspection_api` database role, and
   sets a fixed search path.
 - `store.go` resolves current state, reads releases, validates activation ordering, and checks indexed lineage evidence.
 - `artifacts.go` reads revisions, resources, dependencies, bindings, catalogs, and source-mapping projections.
@@ -143,7 +143,7 @@ rather than triggering repair or partial success. Current integrity checks live 
 reusable artifact libraries.
 
 The database access layer of the _Schema Introspection API_ uses a dedicated database role at runtime.
-The`schema_registry_api` runtime role enforces least privilege at the database boundary, independently of application
+The `schema_introspection_api` runtime role enforces least privilege at the database boundary, independently of application
 query conventions. The database migrations define it as a `NOLOGIN` role with read access to registry tables and no
 write privileges. The service authenticates using a separately provisioned login that must have permission to switch to
 this role. The connection pool sets this role when preparing each connection for use. PostgreSQL then checks subsequent

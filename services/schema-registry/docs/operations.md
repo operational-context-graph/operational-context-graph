@@ -67,7 +67,7 @@ Users SHOULD choose settings that meet their deployment's security requirements.
 
 ## Read-only storage and operations
 
-Every runtime connection assumes the `schema_registry_api` role and uses a fixed safe `search_path`.
+Every runtime connection assumes the `schema_introspection_api` role and uses a fixed safe `search_path`.
 Static parameterized SQL and read-only transactions remain mandatory regardless of SSL configuration.
 Use separate migration credentials outside the API process and deployment.
 Goose migration targets consume their independently supplied `DATABASE_URL` without service-level TLS policy enforcement.

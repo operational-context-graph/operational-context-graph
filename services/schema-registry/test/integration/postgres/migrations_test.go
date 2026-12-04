@@ -32,7 +32,7 @@ func (suite *migrationsSuite) TestMigrationsAndBoundaries() {
 	runtimePassword := randomPassword(t)
 	_, err := conn.ExecContext(ctx, "CREATE ROLE schema_registry_runtime_test LOGIN PASSWORD "+quoteLiteral(runtimePassword))
 	require.NoError(t, err)
-	_, err = conn.ExecContext(ctx, `GRANT schema_registry_api TO schema_registry_runtime_test`)
+	_, err = conn.ExecContext(ctx, `GRANT schema_introspection_api TO schema_registry_runtime_test`)
 	require.NoError(t, err)
 
 	// Storage accepts structurally valid release metadata without interpreting its manifest payload.
@@ -188,7 +188,7 @@ WHERE namespace.nspname = 'schema_registry'
 
 	// The API role reads projected mapping tables but cannot mutate mapping or singleton state rows.
 	t.Run("runtime role is read only", func(t *testing.T) {
-		_, roleErr := conn.ExecContext(ctx, "SET ROLE schema_registry_api")
+		_, roleErr := conn.ExecContext(ctx, "SET ROLE schema_introspection_api")
 		require.NoError(t, roleErr)
 		for _, table := range []string{"source_mapping_details", "source_mapping_transformations"} {
 			// These identifiers are a fixed test-owned allowlist, not external input.
@@ -211,7 +211,7 @@ WHERE namespace.nspname = 'schema_registry'
 		runtimeConn, openErr := sql.Open("pgx", runtimeURL)
 		require.NoError(t, openErr)
 		t.Cleanup(func() { require.NoError(t, runtimeConn.Close()) })
-		_, roleErr := runtimeConn.ExecContext(ctx, "SET ROLE schema_registry_api")
+		_, roleErr := runtimeConn.ExecContext(ctx, "SET ROLE schema_introspection_api")
 		require.NoError(t, roleErr)
 		for _, operation := range []string{
 			"CREATE TEMPORARY TABLE denied_temp (id integer)",

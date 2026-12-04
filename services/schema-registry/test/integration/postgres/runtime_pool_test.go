@@ -202,12 +202,12 @@ func (s *runtimePoolSuite) TestOpenRejectsMissingRuntimeRole() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	// Rename rather than drop the migrated role, preserving its grants.
-	_, err := s.admin.Exec(ctx, "ALTER ROLE schema_registry_api RENAME TO unavailable_registry_api")
+	_, err := s.admin.Exec(ctx, "ALTER ROLE schema_introspection_api RENAME TO unavailable_introspection_api")
 	s.Require().NoError(err)
 	defer func() {
 		restoreCtx, cancelRestore := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancelRestore()
-		_, restoreErr := s.admin.Exec(restoreCtx, "ALTER ROLE unavailable_registry_api RENAME TO schema_registry_api")
+		_, restoreErr := s.admin.Exec(restoreCtx, "ALTER ROLE unavailable_introspection_api RENAME TO schema_introspection_api")
 		s.Require().NoError(restoreErr)
 	}()
 	pool, err := storage.Open(ctx, s.config)
