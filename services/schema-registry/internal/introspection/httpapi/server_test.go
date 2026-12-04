@@ -284,7 +284,7 @@ func TestRunClosesPoolOnCancellation(t *testing.T) {
 	// Start on a test-owned listener, cancel serving, and bound the wait for checker cleanup.
 	checker := &fakeChecker{}
 	server := New(testConfig(), checker)
-	listener, err := newListener()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -302,7 +302,7 @@ func TestRunClosesPoolOnCancellation(t *testing.T) {
 // TestRunListenerRejectsListenerFailure verifies transport startup failures propagate and release the owned readiness checker.
 func TestRunListenerRejectsListenerFailure(t *testing.T) {
 	// Pass an already-closed listener to force serving failure after listener construction has succeeded.
-	listener, err := newListener()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	require.NoError(t, listener.Close())
 	server := New(testConfig(), &fakeChecker{})
