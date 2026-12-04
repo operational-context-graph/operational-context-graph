@@ -1,4 +1,4 @@
-// Package jsonworkloads constructs JSON inputs for black-box benchmarks and fuzz targets.
+// Package jsonworkloads constructs JSON inputs for black-box fuzz targets.
 package jsonworkloads
 
 import (
@@ -58,25 +58,4 @@ func Workloads() []Workload {
 		{"huge-number", []byte(strings.Repeat("9", 4096)), false},
 		{"unicode-order", []byte(`{"\ue000":"é","\ud800\udc00":"e\u0301"}`), true},
 	}
-}
-
-// BenchmarkWorkloads adds full-document byte boundaries to fresh shared workloads.
-func BenchmarkWorkloads() []Workload {
-	workloads := Workloads()
-	const count = 16
-	// Account for brackets, commas, and quotes before distributing string bytes.
-	contentBytes := schemaartifacts.MaxArtifactBytes - (3*count + 1)
-	items := make([]string, count)
-	for i := range items {
-		size := contentBytes / count
-		if i < contentBytes%count {
-			size++
-		}
-		items[i] = `"` + strings.Repeat("a", size) + `"`
-	}
-	document := "[" + strings.Join(items, ",") + "]"
-	return append(workloads,
-		Workload{"document-limit", []byte(document), true},
-		Workload{"document-overflow", []byte(document + " "), false},
-	)
 }
