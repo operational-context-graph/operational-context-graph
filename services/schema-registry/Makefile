@@ -12,7 +12,7 @@ TEST_ARGS           ?=
 GOVULNCHECK_VERSION ?= v1.10.0
 
 .PHONY: build build-schema-introspection-api run run-schema-introspection-api \
-	test test-unit test-integration test-benchmark race-test coverage vet lint tidy vuln sbom migrate-up migrate-down
+	test test-unit test-integration race-test coverage vet lint tidy vuln sbom migrate-up migrate-down
 
 build: build-schema-introspection-api ## Build all Schema Registry commands
 
@@ -33,9 +33,6 @@ test-unit: ## Run package unit tests with race detection
 
 test-integration: ## Run boundary integration tests with race detection
 	go test ./test/integration/... -race $(TEST_ARGS)
-
-test-benchmark: ## Run black-box benchmarks with allocation reporting
-	go test ./test/benchmark -bench=. -benchmem $(TEST_ARGS)
 
 test-coverage: ## Check test coverage
 	$(SCRIPTS_DIR)/check-coverage.sh $(COVERAGE_DIR)/$(NAME).out $(COVERAGE_THRESHOLD)

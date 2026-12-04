@@ -63,7 +63,6 @@ Additional `Makefile` targets are available to run individual tests suites:
 ```sh
 make test-unit
 make test-integration
-make test-benchmark
 ```
 
 The integration tests make use of [Testcontainers](https://golang.testcontainers.org/) to create container-based
@@ -74,7 +73,7 @@ All test-related `Makefile` targets support supplying additional [arguments](htt
 to the underlying `go test` command:
 
 ```shell
-make test-benchmark TEST_ARGS='-benchtime=1x'
+make test-unit TEST_ARGS='-count=1'
 ```
 
 ### Open Source license compliance check
