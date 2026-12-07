@@ -108,19 +108,57 @@ jobs:
           V_TELEMETRY_STORE: ${{ inputs.version_telemetry_store }}
           VERSION: ${{ inputs.version }}
           CRANE_BIN: /home/runner/.local/bin/crane
+          # Each pin appends "<component-path>\t<version>\t<digest>" here; the
+          # changelog step renders these rows into the release version table.
+          PIN_ROWS_FILE: ${{ runner.temp }}/pin-rows.tsv
         run: |
+          : > "${PIN_ROWS_FILE}"
           scripts/pin-subchart-versions.sh "data-ingestion"      "services/data-ingestion"                  "${V_DATA_INGESTION}"
           scripts/pin-subchart-versions.sh "inventory-connector" "services/connectors/inventory-connector"  "${V_INVENTORY_CONNECTOR}"
           scripts/pin-subchart-versions.sh "inventory-store"     "services/inventory-store"                 "${V_INVENTORY_STORE}"
           scripts/pin-subchart-versions.sh "telemetry-store"     "services/telemetry-store"                 "${V_TELEMETRY_STORE}"
 
+      - name: Update OCM component descriptor labels
+        env:
+          V_DATA_INGESTION: ${{ inputs.version_data_ingestion }}
+          V_INVENTORY_CONNECTOR: ${{ inputs.version_inventory_connector }}
+          V_INVENTORY_STORE: ${{ inputs.version_inventory_store }}
+          V_TELEMETRY_STORE: ${{ inputs.version_telemetry_store }}
+        run: |
+          # Resolve versions the same way pin-subchart-versions.sh does — use the
+          # input if set, otherwise fall back to the latest git tag for each service.
+          resolve() {
+            local override="$1" path="$2"
+            if [ -n "$override" ]; then echo "$override"; return; fi
+            git tag --list "${path}/v*" | sed "s|${path}/v||" | sort -V | tail -1
+          }
+          export V_DATA_INGESTION=$(resolve      "$V_DATA_INGESTION"      "services/data-ingestion")
+          export V_INVENTORY_CONNECTOR=$(resolve "$V_INVENTORY_CONNECTOR" "services/connectors/inventory-connector")
+          export V_INVENTORY_STORE=$(resolve     "$V_INVENTORY_STORE"     "services/inventory-store")
+          export V_TELEMETRY_STORE=$(resolve     "$V_TELEMETRY_STORE"     "services/telemetry-store")
+          scripts/update-ocm-component-labels.sh
+
       - name: Update changelog
         env:
           VERSION: ${{ inputs.version }}
+          PIN_ROWS_FILE: ${{ runner.temp }}/pin-rows.tsv
         run: |
           DATE=$(date -u +%Y-%m-%d)
-          SECTION="## [${VERSION}] - ${DATE}"
+          # Render the rows emitted by the pin step into a markdown table. The
+          # version and digest come from what was actually pinned, so the table
+          # cannot drift from the chart values even when a version input was
+          # left blank and resolved to the latest tag.
+          TABLE=$(
+            printf '| Component | Version | Digest |\n'
+            printf '| --- | --- | --- |\n'
+            while IFS=$'\t' read -r component version digest; do
+              [ -n "${component}" ] || continue
+              printf '| %s | %s | `%s` |\n' "${component}" "${version}" "${digest}"
+            done < "${PIN_ROWS_FILE}"
+          )
+          SECTION=$(printf '## [%s] - %s\n\n%s' "${VERSION}" "${DATE}" "${TABLE}")
           scripts/prepend-changelog.sh "${SECTION}"
+
 
       - name: Push release branch
         env:
@@ -160,6 +198,21 @@ jobs:
               "chore(release): update changelog for v${VERSION}"
           else
             echo "No changelog changes to commit"
+          fi
+
+      - name: Commit OCM component version labels
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          BRANCH="release/${VERSION}"
+          CONSTRUCTOR=".ocm/component-constructor.yaml"
+          if ! git diff --quiet HEAD -- "$CONSTRUCTOR"; then
+            scripts/commit-file-via-api.sh "$REPO" "$BRANCH" "$CONSTRUCTOR" \
+              "chore(release): update OCM component version labels for v${VERSION}"
+          else
+            echo "No OCM label changes to commit"
           fi
 
       # TODO: Add step that updates OCM component descriptor with the new component versions
