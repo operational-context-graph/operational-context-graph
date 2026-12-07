@@ -435,14 +435,16 @@ func projectionRows(ctx context.Context, tx pgx.Tx, schemaVersion string, family
 		}
 		values = append(values, value)
 	}
+
 	// Reject terminal failures before returning rows, even if all delivered values scanned successfully.
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate %s projection: %w", family, err)
 	}
-	if family == model.ProjectionSourceMapping {
-		// The mapping union has no database ordering; sort its encoded rows to match authoritative derivation.
-		sort.Strings(values)
-	}
+
+	// SQL tuple order can differ from encoded order for prefix-related fields.
+	// Sort every family identically to authoritative rows after normalizing field values.
+	sort.Strings(values)
+
 	return values, nil
 }
 

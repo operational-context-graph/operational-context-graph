@@ -221,7 +221,7 @@ func TestMappingProjectionRejectsInconsistentBindings(t *testing.T) {
 	}
 }
 
-// TestDirectProjectionRows verifies empty, single-row, missing, extra, and altered projections without separate evidence queries.
+// TestDirectProjectionRows verifies projection integrity and normalizes prefix-related identifiers without separate evidence queries.
 func TestDirectProjectionRows(t *testing.T) {
 	// Cover valid empty and populated families alongside missing, duplicate, altered, and unexpected indexed rows.
 	t.Parallel()
@@ -289,6 +289,46 @@ func TestDirectProjectionRows(t *testing.T) {
 			require.True(t, rows.closed)
 		})
 	}
+
+	// Exercise encoded ordering independently across every collection family, including descriptor-backed mapping rows.
+	t.Run("prefix-related identifiers", func(t *testing.T) {
+		for _, family := range []model.ProjectionFamily{
+			model.ProjectionArtifact,
+			model.ProjectionResource,
+			model.ProjectionDependency,
+			model.ProjectionBinding,
+			model.ProjectionURI,
+			model.ProjectionStorage,
+			model.ProjectionSourceMapping,
+		} {
+			t.Run(string(family), func(t *testing.T) {
+				// Arrange a transaction that returns rows in SQL tuple order rather than encoded comparison order.
+				tx := new(queryTestTx)
+				tx.Test(t)
+				query, err := projectionQuery(family)
+				require.NoError(t, err)
+				// SQL tuple order differs from encoded order when one field prefixes another.
+				short := []string{"a", "", "", "", "", "", "", "", "", "", ""}
+				long := append([]string(nil), short...)
+				long[0] = "aa"
+				values := [][]any{{projectionRow(short...)}, {projectionRow(long...)}}
+				if family == model.ProjectionSourceMapping {
+					// Mapping queries return field arrays; other queries return already encoded rows.
+					values = [][]any{{short}, {long}}
+				}
+				rows := &queryTestRows{values: values}
+				tx.On("Query", mock.Anything, query, []any{"1.0.0"}).Return(rows, nil).Once()
+
+				// Read through production normalization and require the same order used by authoritative projection rows.
+				actual, err := projectionRows(t.Context(), tx, "1.0.0", family)
+				require.NoError(t, err)
+				require.Equal(t, []string{projectionRow(long...), projectionRow(short...)}, actual)
+				// Confirm normalization consumes the expected query and closes its cursor.
+				require.True(t, rows.closed)
+				tx.AssertExpectations(t)
+			})
+		}
+	})
 }
 
 // TestDirectProjectionRejectsWriterFingerprint verifies producer metadata cannot authorize rows that disagree with the manifest.

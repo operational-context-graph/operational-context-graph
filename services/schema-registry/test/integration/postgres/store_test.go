@@ -11,6 +11,7 @@ import (
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/model"
 	storage "github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/storage/postgres"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/artifact"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/manifest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -895,4 +896,66 @@ WHERE schema_version = '1.0.0' AND kind = 'schema' AND artifact_type = 'device'`
 		return historyErr
 	})
 	require.ErrorIs(t, err, storage.ErrInconsistentState)
+}
+
+// TestProjectionPrefixIdentifiers verifies real SQL projections accept valid prefix-related identifiers.
+func (suite *readStoreSuite) TestProjectionPrefixIdentifiers() {
+	// Arrange prefix-related types, revisions, and resource names whose tuple and encoded ordering differ.
+	t := suite.T()
+	const version = "1.0.0"
+	short := fixtureSchema("a", "r", version, []byte("true"), []artifact.Resource{
+		fixtureResource("a", "auxiliary", "application/octet-stream", []byte("a")),
+		fixtureResource("aa", "auxiliary", "application/octet-stream", []byte("aa")),
+	})
+	long := fixtureSchema("aa", "ra", version, []byte("true"), nil)
+	// Make one owner depend on both prefix-related types to exercise dependency ordering within an artifact.
+	owner := fixtureSchema("owner", "owner-r1", version, []byte("true"), nil)
+	owner.Dependencies = []artifact.Dependency{
+		{Kind: short.Kind, Type: short.Type, Revision: short.Revision},
+		{Kind: long.Kind, Type: long.Type, Revision: long.Revision},
+	}
+	// Bind both prefix-related schema revisions to one context to exercise relationship ordering.
+	payload := []byte(`{"@context":{"name":"https://schema.org/name"}}`)
+	contextArtifact := artifact.Artifact{
+		Kind: artifact.KindContext, Type: "names", Revision: "context-r1", CreatedUnderSchemaVersion: version,
+		CanonicalURI: fixtureOrigin + "/v1/resources/context/names/context-r1",
+		Payload:      fixtureDescriptor(payload, artifact.ContextMediaType, "contexts/names.jsonld"), PayloadBytes: payload,
+	}
+	fixture := registryFixture{
+		version: version, artifacts: []artifact.Artifact{contextArtifact, short, long, owner},
+		bindings: []manifest.Binding{
+			{SchemaRevision: short.Revision, ContextRevisions: []string{contextArtifact.Revision}},
+			{SchemaRevision: long.Revision, ContextRevisions: []string{contextArtifact.Revision}},
+		},
+	}
+	// Validate the full release before loading it, so failures cannot originate from invalid fixture metadata.
+	parsed, validation := fixtureManifest(t, fixture)
+	_, err := manifest.Validate(parsed.Raw, validation)
+	require.NoError(t, err)
+	// Persist authoritative bytes and projections, then establish activated release visibility for production reads.
+	_, err = loadValidatedFixture(t, suite.Context, suite.Database, fixture)
+	require.NoError(t, err)
+	require.NoError(t, prepopulateReadModelState(suite.Context, suite.Database, version, map[string]int64{version: 1}))
+
+	// Open a bounded production read store against the suite's migrated PostgreSQL instance.
+	pool, err := pgxpool.New(suite.Context, suite.DatabaseURL)
+	require.NoError(t, err)
+	defer pool.Close()
+	store, err := storage.NewStore(pool, storage.Timeouts{
+		Acquire: time.Second, Query: time.Second, Statement: time.Second,
+		Lock: time.Second, IdleInTransaction: time.Second,
+	})
+	require.NoError(t, err)
+	// Compare each SQL projection with its authoritative manifest rows inside an isolated read snapshot.
+	for _, family := range []model.ProjectionFamily{
+		model.ProjectionArtifact, model.ProjectionResource, model.ProjectionDependency,
+		model.ProjectionBinding, model.ProjectionURI, model.ProjectionStorage,
+	} {
+		suite.Run(string(family), func() {
+			// Valid prefix-related identifiers must not trigger inconsistent-registry-state errors.
+			require.NoError(suite.T(), store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
+				return snapshot.VerifyProjection(ctx, version, family)
+			}))
+		})
+	}
 }
