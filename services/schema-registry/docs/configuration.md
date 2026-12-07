@@ -11,6 +11,10 @@ All configuration values without a default must be provided through a static con
 | --- | --- | --- |
 | `server.host` <br> The HTTP server host. A non-emptu value is required. <br> Environment variable: `OCG_SCHEMA_INTROSPECTION_SERVER__HOST` | string | `0.0.0.0` |
 | `server.port` <br> The HTTP server port. <br> Environment variable: `OCG_SCHEMA_INTROSPECTION_SERVER__PORT` | int | `8081` |
+| `server.max_request_target_bytes` <br> The maximum request target size in bytes. <br> Environment variable: `OCG_SCHEMA_INTROSPECTION_SERVER__MAX_REQUEST_TARGET_BYTES` | int | `16384` |
+| `server.max_header_field_bytes` <br> The maximum decoded header name and value pair size in bytes. <br> Environment variable: `OCG_SCHEMA_INTROSPECTION_SERVER__MAX_HEADER_FIELD_BYTES` | int | `8192` |
+| `server.max_header_bytes` <br> The maximum aggregate decoded header size in bytes, counting each repeated name and value pair. <br> Environment variable: `OCG_SCHEMA_INTROSPECTION_SERVER__MAX_HEADER_BYTES` | int | `32768` |
+| `server.max_query_value_bytes` <br> The maximum decoded query parameter value size in bytes. <br> Environment variable: `OCG_SCHEMA_INTROSPECTION_SERVER__MAX_QUERY_VALUE_BYTES` | int | `8192` |
 | `server.read_header_timeout` <br> The limit for the time the HTTP server spends reading request headers. <br> Environment variable: `OCG_SCHEMA_INTROSPECTION_SERVER__READ_HEADER_TIMEOUT` | [Duration](https://pkg.go.dev/time#Duration) | `10s` |
 | `server.read_timeout` <br> The limit for the time the HTTP server spends reading an entire request, including its body. <br> Environment variable: `OCG_SCHEMA_INTROSPECTION_SERVER__READ_TIMEOUT` | [Duration](https://pkg.go.dev/time#Duration) | `15s` |
 | `server.write_timeout` <br> The limit for the time the HTTP server spends writing a response. <br> Environment variable: `OCG_SCHEMA_INTROSPECTION_SERVER__WRITE_TIMEOUT` | [Duration](https://pkg.go.dev/time#Duration) | `30s` |

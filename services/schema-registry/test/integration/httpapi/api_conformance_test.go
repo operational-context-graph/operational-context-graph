@@ -114,7 +114,11 @@ func apiConfig() introspection.Config {
 		Server: introspection.ServerConfig{
 			Host: "127.0.0.1", Port: 8081, ReadHeaderTimeout: time.Second,
 			ReadTimeout: time.Second, WriteTimeout: time.Second, IdleTimeout: time.Second,
-			ShutdownTimeout: time.Second,
+			ShutdownTimeout:       time.Second,
+			MaxRequestTargetBytes: 16 * 1024,
+			MaxHeaderFieldBytes:   8 * 1024,
+			MaxHeaderBytes:        32 * 1024,
+			MaxQueryValueBytes:    8 * 1024,
 		},
 		Database:  introspection.DatabaseConfig{QueryTimeout: time.Second},
 		Admission: introspection.AdmissionConfig{MaxInFlight: 1, RetryInterval: time.Second},

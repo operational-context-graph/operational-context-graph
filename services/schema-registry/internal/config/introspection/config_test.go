@@ -4,13 +4,16 @@ import (
 	"crypto/rand"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -25,14 +28,41 @@ admission:
   max_in_flight: 7
 `
 
-// TestLoadPrecedenceAndRedaction verifies environment overrides win over file
-// settings and the redacted database hostname omits password text.
+// TestLoadPrecedenceAndRedaction verifies defaults, environment precedence, and credential redaction.
 func TestLoadPrecedenceAndRedaction(t *testing.T) {
+	// Load the minimal valid file to verify omitted request limits retain their defaults.
 	path := writeConfig(t, validConfig)
-	t.Setenv("OCG_SCHEMA_INTROSPECTION_ADMISSION__MAX_IN_FLIGHT", "3")
 	cfg, err := LoadFromFile(path)
 	require.NoError(t, err)
+	assert.Equal(t, 16384, cfg.Server.MaxRequestTargetBytes)
+	assert.Equal(t, 8192, cfg.Server.MaxHeaderFieldBytes)
+	assert.Equal(t, 32768, cfg.Server.MaxHeaderBytes)
+	assert.Equal(t, 8192, cfg.Server.MaxQueryValueBytes)
+
+	// Supply explicit file limits so environment precedence cannot pass by merely replacing defaults.
+	path = writeConfig(t, strings.Replace(validConfig, "port: 8081", `port: 8081
+  max_request_target_bytes: 4096
+  max_header_field_bytes: 4096
+  max_header_bytes: 4096
+  max_query_value_bytes: 4096`, 1))
+
+	// Override admission and each request limit with distinct environment values.
+	t.Setenv("OCG_SCHEMA_INTROSPECTION_ADMISSION__MAX_IN_FLIGHT", "3")
+	t.Setenv(envPrefix+"SERVER__MAX_REQUEST_TARGET_BYTES", "65536")
+	t.Setenv(envPrefix+"SERVER__MAX_HEADER_FIELD_BYTES", "16384")
+	t.Setenv(envPrefix+"SERVER__MAX_HEADER_BYTES", "131072")
+	t.Setenv(envPrefix+"SERVER__MAX_QUERY_VALUE_BYTES", "32768")
+
+	// Reload configuration and verify environment values replace the corresponding file values.
+	cfg, err = LoadFromFile(path)
+	require.NoError(t, err)
 	assert.Equal(t, 3, cfg.Admission.MaxInFlight)
+	assert.Equal(t, 65536, cfg.Server.MaxRequestTargetBytes)
+	assert.Equal(t, 16384, cfg.Server.MaxHeaderFieldBytes)
+	assert.Equal(t, 131072, cfg.Server.MaxHeaderBytes)
+	assert.Equal(t, 32768, cfg.Server.MaxQueryValueBytes)
+
+	// Confirm unspecified logging settings retain defaults and the log-safe database host omits the password.
 	assert.Equal(t, "info", cfg.Logging.Level)
 	assert.Equal(t, slog.LevelInfo, cfg.Logging.LogLevel())
 	assert.NotContains(t, cfg.Redacted()["database_host"], "password")
@@ -87,26 +117,46 @@ func TestLoadRejectsInvalidLoggingLevels(t *testing.T) {
 	}
 }
 
-// TestLoadConvertsConfigurationValues verifies YAML and environment sources decode integers, durations, and booleans while retaining unspecified defaults.
+// TestLoadConvertsConfigurationValues verifies YAML and environment sources decode integers and durations while retaining unspecified defaults.
 func TestLoadConvertsConfigurationValues(t *testing.T) {
 	for _, source := range []string{"yaml", "environment"} {
 		t.Run(source, func(t *testing.T) {
+			// Exercise each source independently so one source cannot mask conversion failures in the other.
 			contents := validConfig
 			if source == "yaml" {
-				contents = strings.Replace(contents, "port: 8081", "port: '9090'\n  read_timeout: 250ms", 1)
+				// Use quoted numeric values and duration strings to exercise typed decoding from the file.
+				contents = strings.Replace(contents, "port: 8081", `port: '9090'
+  read_timeout: 250ms
+  max_request_target_bytes: '32768'
+  max_header_field_bytes: '4096'
+  max_header_bytes: '65536'
+  max_query_value_bytes: '16384'`, 1)
 				contents = strings.Replace(contents, "database:\n", "database:\n  pool_max_connections: '12'\n  query_timeout: 2s\n", 1)
 			} else {
+				// Supply equivalent values through environment variables while keeping the file unchanged.
 				t.Setenv("OCG_SCHEMA_INTROSPECTION_SERVER__PORT", "9090")
 				t.Setenv("OCG_SCHEMA_INTROSPECTION_SERVER__READ_TIMEOUT", "250ms")
+				t.Setenv(envPrefix+"SERVER__MAX_REQUEST_TARGET_BYTES", "32768")
+				t.Setenv(envPrefix+"SERVER__MAX_HEADER_FIELD_BYTES", "4096")
+				t.Setenv(envPrefix+"SERVER__MAX_HEADER_BYTES", "65536")
+				t.Setenv(envPrefix+"SERVER__MAX_QUERY_VALUE_BYTES", "16384")
 				t.Setenv("OCG_SCHEMA_INTROSPECTION_DATABASE__POOL_MAX_CONNECTIONS", "12")
 				t.Setenv("OCG_SCHEMA_INTROSPECTION_DATABASE__QUERY_TIMEOUT", "2s")
 			}
+
+			// Load through the production path and verify decoded integer sizes and duration units.
 			cfg, err := LoadFromFile(writeConfig(t, contents))
 			require.NoError(t, err)
 			assert.Equal(t, 9090, cfg.Server.Port)
 			assert.Equal(t, 250*time.Millisecond, cfg.Server.ReadTimeout)
+			assert.Equal(t, 32768, cfg.Server.MaxRequestTargetBytes)
+			assert.Equal(t, 4096, cfg.Server.MaxHeaderFieldBytes)
+			assert.Equal(t, 65536, cfg.Server.MaxHeaderBytes)
+			assert.Equal(t, 16384, cfg.Server.MaxQueryValueBytes)
 			assert.Equal(t, int32(12), cfg.Database.PoolMaxConnections)
 			assert.Equal(t, 2*time.Second, cfg.Database.QueryTimeout)
+
+			// Leave the idle timeout unspecified to confirm loading preserves unrelated defaults.
 			assert.Equal(t, 60*time.Second, cfg.Server.IdleTimeout)
 		})
 	}
@@ -146,6 +196,16 @@ func TestLoadRejectsInvalidBoundaries(t *testing.T) {
 		{name: "wrong scheme", key: "DATABASE__URL", value: "https://registry@db.example.test/registry", want: "use postgres or postgresql"},
 		{name: "port zero", key: "SERVER__PORT", value: "0", want: "Config.Server.Port"},
 		{name: "port over range", key: "SERVER__PORT", value: "65536", want: "Config.Server.Port"},
+		{name: "zero target limit", key: "SERVER__MAX_REQUEST_TARGET_BYTES", value: "0", want: "Config.Server.MaxRequestTargetBytes"},
+		{name: "negative target limit", key: "SERVER__MAX_REQUEST_TARGET_BYTES", value: "-1", want: "Config.Server.MaxRequestTargetBytes"},
+		{name: "zero header field limit", key: "SERVER__MAX_HEADER_FIELD_BYTES", value: "0", want: "Config.Server.MaxHeaderFieldBytes"},
+		{name: "negative header field limit", key: "SERVER__MAX_HEADER_FIELD_BYTES", value: "-1", want: "Config.Server.MaxHeaderFieldBytes"},
+		{name: "zero header limit", key: "SERVER__MAX_HEADER_BYTES", value: "0", want: "Config.Server.MaxHeaderBytes"},
+		{name: "negative header limit", key: "SERVER__MAX_HEADER_BYTES", value: "-1", want: "Config.Server.MaxHeaderBytes"},
+		{name: "zero query value limit", key: "SERVER__MAX_QUERY_VALUE_BYTES", value: "0", want: "Config.Server.MaxQueryValueBytes"},
+		{name: "negative query value limit", key: "SERVER__MAX_QUERY_VALUE_BYTES", value: "-1", want: "Config.Server.MaxQueryValueBytes"},
+		{name: "target limit overflow", key: "SERVER__MAX_REQUEST_TARGET_BYTES", value: strconv.Itoa(math.MaxInt), want: "exceed HTTP transport capacity"},
+		{name: "header limit overflow", key: "SERVER__MAX_HEADER_BYTES", value: strconv.Itoa(math.MaxInt), want: "exceed HTTP transport capacity"},
 		{name: "zero timeout", key: "SERVER__READ_TIMEOUT", value: "0s", want: "Config.Server.ReadTimeout"},
 		{name: "negative timeout", key: "DATABASE__QUERY_TIMEOUT", value: "-1s", want: "Config.Database.QueryTimeout"},
 		{name: "pool too small", key: "DATABASE__POOL_MAX_CONNECTIONS", value: "1", want: "Config.Database.PoolMaxConnections"},
@@ -156,13 +216,33 @@ func TestLoadRejectsInvalidBoundaries(t *testing.T) {
 		{name: "zero admission", key: "ADMISSION__MAX_IN_FLIGHT", value: "0", want: "Config.Admission.MaxInFlight"},
 		{name: "negative retry", key: "ADMISSION__RETRY_INTERVAL", value: "-1s", want: "Config.Admission.RetryInterval"},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			// Environment overrides avoid duplicate YAML sections masking validation errors.
-			t.Setenv(envPrefix+test.key, test.value)
-			cfg, err := LoadFromFile(writeConfig(t, validConfig))
-			require.ErrorContains(t, err, test.want)
-			assert.Nil(t, cfg)
-		})
+		// Run every invalid boundary through both sources to verify consistent validation after decoding.
+		for _, source := range []string{"yaml", "environment"} {
+			t.Run(source+"/"+test.name, func(t *testing.T) {
+				// Start from valid configuration and change only the field under test.
+				contents := []byte(validConfig)
+				if source == "yaml" {
+					// Update the parsed mapping to avoid duplicate YAML keys masking the intended validation error.
+					parser := yaml.Parser()
+					values, err := parser.Unmarshal(contents)
+					require.NoError(t, err)
+					section, field, _ := strings.Cut(strings.ToLower(test.key), "__")
+					if values[section] == nil {
+						values[section] = map[string]any{}
+					}
+					values[section].(map[string]any)[field] = test.value
+					contents, err = parser.Marshal(values)
+					require.NoError(t, err)
+				} else {
+					// Override only the selected environment key and let the test restore it afterward.
+					t.Setenv(envPrefix+test.key, test.value)
+				}
+				// Require the expected validation error and ensure no invalid configuration reaches the caller.
+				cfg, err := LoadFromFile(writeConfig(t, string(contents)))
+				require.ErrorContains(t, err, test.want)
+				assert.Nil(t, cfg)
+			})
+		}
 	}
 }
 

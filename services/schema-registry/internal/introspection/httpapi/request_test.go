@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,42 +16,45 @@ import (
 func TestValidateRequestMetadata(t *testing.T) {
 	// Establish a valid bodyless request before isolating unsupported framing, coding, method, and metadata-budget cases.
 	valid := httptest.NewRequest(http.MethodGet, "/v1/releases", nil)
-	assert.NoError(t, ValidateRequestMetadata(valid))
+	cfg := testConfig().Server
+	assert.NoError(t, ValidateRequestMetadata(valid, cfg))
 
 	aggregateHeaders := httptest.NewRequest(http.MethodGet, "/", nil)
 	// Each field remains valid while the aggregate crosses the request budget.
-	for range maxHeaderBytes/maxHeaderFieldBytes + 2 {
-		aggregateHeaders.Header.Add("X-Test", strings.Repeat("a", maxHeaderFieldBytes-len("X-Test")))
+	for range cfg.MaxHeaderBytes/cfg.MaxHeaderFieldBytes + 2 {
+		aggregateHeaders.Header.Add("X-Test", strings.Repeat("a", cfg.MaxHeaderFieldBytes-len("X-Test")))
 	}
 
 	cases := []struct {
 		name    string
 		request *http.Request
 	}{
-		{"target one over", httptest.NewRequest(http.MethodGet, "/"+strings.Repeat("a", maxRequestTargetBytes), nil)},
+		{"nil request", nil},
+		{"target one over", httptest.NewRequest(http.MethodGet, "/"+strings.Repeat("a", cfg.MaxRequestTargetBytes), nil)},
 		{"body", httptest.NewRequest(http.MethodGet, "/v1/releases", strings.NewReader("x"))},
 		{"transfer coding", requestWithTransferCoding()},
 		{"content coding", requestWithHeader("Content-Encoding", "gzip")},
 		{"unknown length body", requestWithUnknownLengthBody()},
 		{"second content coding", requestWithSecondContentCoding()},
-		{"field one over", requestWithHeader("X-Test", strings.Repeat("a", maxHeaderFieldBytes))},
+		{"field one over", requestWithHeader("X-Test", strings.Repeat("a", cfg.MaxHeaderFieldBytes))},
 		{"unsupported method", httptest.NewRequest(http.MethodPost, "/", nil)},
 		{"aggregate headers over budget", aggregateHeaders},
 	}
 	// All malformed metadata variants share the same sentinel rather than leaking parser-specific diagnostics.
 	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) { assert.ErrorIs(t, ValidateRequestMetadata(test.request), errInvalidRequest) })
+		t.Run(test.name, func(t *testing.T) { assert.ErrorIs(t, ValidateRequestMetadata(test.request, cfg), errInvalidRequest) })
 	}
 }
 
 // TestValidateQueryAndIdentifiers verifies inclusive value limits, allowed enums, and identifier rules while rejecting duplicates, unknowns, malformed escapes, and traversal.
 func TestValidateQueryAndIdentifiers(t *testing.T) {
 	// Check the inclusive decoded-value boundary before rejecting unknown names, duplicates, and oversized cursor values.
-	assert.NoError(t, ValidateQuery(url.Values{"limit": {"1000"}, "cursor": {strings.Repeat("a", maxQueryValueBytes)}}, "limit", "cursor"))
-	assert.Error(t, ValidateQuery(url.Values{"unknown": {"x"}}, "limit"))
-	assert.Error(t, ValidateQuery(url.Values{"limit": {"", "1"}}, "limit"))
-	assert.Error(t, ValidateQuery(url.Values{"cursor": {strings.Repeat("a", maxQueryValueBytes+1)}}, "cursor"))
-	_, err := ParseAndValidateQuery("cursor=%zz", "cursor")
+	maxQueryValueBytes := testConfig().Server.MaxQueryValueBytes
+	assert.NoError(t, ValidateQuery(url.Values{"limit": {"1000"}, "cursor": {strings.Repeat("a", maxQueryValueBytes)}}, maxQueryValueBytes, "limit", "cursor"))
+	assert.Error(t, ValidateQuery(url.Values{"unknown": {"x"}}, maxQueryValueBytes, "limit"))
+	assert.Error(t, ValidateQuery(url.Values{"limit": {"", "1"}}, maxQueryValueBytes, "limit"))
+	assert.Error(t, ValidateQuery(url.Values{"cursor": {strings.Repeat("a", maxQueryValueBytes+1)}}, maxQueryValueBytes, "cursor"))
+	_, err := ParseAndValidateQuery("cursor=%zz", maxQueryValueBytes, "cursor")
 	assert.ErrorIs(t, err, errInvalidRequest)
 
 	// Identifier and enum checks enforce exact contract syntax independently from query decoding.
@@ -59,6 +63,45 @@ func TestValidateQueryAndIdentifiers(t *testing.T) {
 	assert.NoError(t, ValidateIdentifier(strings.Repeat("a", 255)))
 	assert.Error(t, ValidateIdentifier(".."))
 	assert.Error(t, ValidateResourceName("a/b"))
+}
+
+// TestConfiguredMetadataLimits verifies inclusive boundaries for smaller and larger configured limits.
+func TestConfiguredMetadataLimits(t *testing.T) {
+	for _, limit := range []int{32, 64 * 1024} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			cfg := testConfig().Server
+			cfg.MaxRequestTargetBytes = limit
+			cfg.MaxHeaderFieldBytes = limit
+			cfg.MaxHeaderBytes = 2 * limit
+			request := httptest.NewRequest(http.MethodGet, "/"+strings.Repeat("a", limit-1), nil)
+			assert.NoError(t, ValidateRequestMetadata(request, cfg))
+			request.RequestURI += "a"
+			assert.ErrorIs(t, ValidateRequestMetadata(request, cfg), errInvalidRequest)
+
+			request = requestWithHeader("X-Test", strings.Repeat("a", limit-len("X-Test")))
+			assert.NoError(t, ValidateRequestMetadata(request, cfg))
+			request.Header.Add("X-Test", request.Header.Get("X-Test"))
+			assert.NoError(t, ValidateRequestMetadata(request, cfg))
+			request.Header.Add("X", "")
+			assert.ErrorIs(t, ValidateRequestMetadata(request, cfg), errInvalidRequest)
+
+			request = requestWithHeader("X-Test", strings.Repeat("a", limit-len("X-Test")+1))
+			assert.ErrorIs(t, ValidateRequestMetadata(request, cfg), errInvalidRequest)
+		})
+	}
+}
+
+// TestConfiguredQueryLimits verifies configured limits count decoded bytes rather than encoded characters.
+func TestConfiguredQueryLimits(t *testing.T) {
+	for _, limit := range []int{4, 16 * 1024} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			values, err := ParseAndValidateQuery("cursor="+strings.Repeat("%C3%A9", limit/2), limit, "cursor")
+			assert.NoError(t, err)
+			assert.Len(t, values.Get("cursor"), limit)
+			_, err = ParseAndValidateQuery("cursor="+strings.Repeat("%C3%A9", limit/2)+"a", limit, "cursor")
+			assert.ErrorIs(t, err, errInvalidRequest)
+		})
+	}
 }
 
 // requestWithHeader supplies a bodyless GET with one controlled header for metadata validation cases.
@@ -77,7 +120,7 @@ func requestWithTransferCoding() *http.Request {
 	return request
 }
 
-// requestWithUnknownLengthBody supplies a nonempty body whose unknown length MUST NOT bypass the bodyless request contract.
+// requestWithUnknownLengthBody supplies a nonempty body whose unknown length MUST NOT bypass the bodiless request contract.
 func requestWithUnknownLengthBody() *http.Request {
 	// Attach a body after construction and mark its length unknown to prevent Content-Length-only validation from passing.
 	request := httptest.NewRequest(http.MethodGet, "/v1/releases", nil)

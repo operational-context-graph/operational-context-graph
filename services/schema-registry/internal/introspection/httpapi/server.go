@@ -83,12 +83,15 @@ func NewWithServices(cfg introspection.Config, checker postgres.ReadinessChecker
 
 	// Bind the shared engine to bounded transport settings; listener ownership begins when serving starts.
 	server.http = &http.Server{
-		Addr: net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port)), Handler: engine,
-		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout, ReadTimeout: cfg.Server.ReadTimeout,
-		WriteTimeout: cfg.Server.WriteTimeout, IdleTimeout: cfg.Server.IdleTimeout,
+		Addr:              net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port)),
+		Handler:           engine,
+		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
+		ReadTimeout:       cfg.Server.ReadTimeout,
+		WriteTimeout:      cfg.Server.WriteTimeout,
+		IdleTimeout:       cfg.Server.IdleTimeout,
 		// Include the bounded request target because net/http applies this limit
 		// to the request line and headers before Gin receives the request.
-		MaxHeaderBytes: maxRequestTargetBytes + maxHeaderBytes,
+		MaxHeaderBytes: cfg.Server.MaxRequestTargetBytes + cfg.Server.MaxHeaderBytes,
 	}
 
 	return server
@@ -214,7 +217,7 @@ func (s *Server) admit(c *gin.Context) {
 // validateRequest rejects unsupported request metadata before any registry-dependent handler runs.
 func (s *Server) validateRequest(c *gin.Context) {
 	// Abort unsupported transport metadata before any route-specific registry lookup can run.
-	if err := ValidateRequestMetadata(c.Request); err != nil {
+	if err := ValidateRequestMetadata(c.Request, s.cfg.Server); err != nil {
 		WriteError(c.Writer, InvalidRequest, "", nil, 0)
 		c.Abort()
 		return

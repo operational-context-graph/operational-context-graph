@@ -47,7 +47,16 @@ func (s *Server) registerArtifactRoutes() {
 func (s *Server) releaseArtifacts(c *gin.Context) {
 	// Validate the selected release and allowlisted query before constructing exact selection predicates.
 	version := c.Param("schemaVersion")
-	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, "kind", "artifactType", "schemaClass", "dependsOnRevision", "limit", "cursor")
+	values, err := ParseAndValidateQuery(
+		c.Request.URL.RawQuery,
+		s.cfg.Server.MaxQueryValueBytes,
+		"kind",
+		"artifactType",
+		"schemaClass",
+		"dependsOnRevision",
+		"limit",
+		"cursor",
+	)
 	if !artifactmodel.ValidVersion(version) || err != nil {
 		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
@@ -156,7 +165,7 @@ func (s *Server) releaseArtifacts(c *gin.Context) {
 func (s *Server) artifactHistory(c *gin.Context) {
 	// Validate logical identity separately from pagination syntax to retain route-specific public error codes.
 	kind, artifactType := c.Param("kind"), c.Param("artifactType")
-	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, "limit", "cursor")
+	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes, "limit", "cursor")
 	if !validKind(kind) {
 		s.writeArtifactValidationError(c, UnsupportedArtifactKind)
 		return
@@ -382,7 +391,7 @@ func (s *Server) canonicalResource(c *gin.Context) {
 func (s *Server) resolveURI(c *gin.Context) {
 	// Require one nonempty catalog key and a valid selected release before exact lookup.
 	version := c.Param("schemaVersion")
-	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, "uri")
+	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes, "uri")
 	if !artifactmodel.ValidVersion(version) || err != nil || values.Get("uri") == "" {
 		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return

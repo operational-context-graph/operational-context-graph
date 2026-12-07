@@ -56,7 +56,7 @@ func validSchemaPath(version, artifactType string) bool {
 func (s *Server) schemas(c *gin.Context) {
 	// Validate the selected release and schema-specific filters before constructing the read request.
 	version := c.Param("schemaVersion")
-	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, "schemaClass", "dependsOnRevision", "limit", "cursor")
+	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes, "schemaClass", "dependsOnRevision", "limit", "cursor")
 	if !artifactmodel.ValidVersion(version) || err != nil {
 		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
@@ -203,7 +203,7 @@ func (s *Server) schemaContent(c *gin.Context) {
 func (s *Server) schemaContexts(c *gin.Context) {
 	// Reject pagination and all other queries because this endpoint returns the complete verified binding set.
 	version, artifactType := c.Param("schemaVersion"), c.Param("artifactType")
-	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery)
+	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes)
 	if !validSchemaPath(version, artifactType) || err != nil || len(values) != 0 {
 		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
@@ -332,7 +332,7 @@ func (s *Server) mappingCollection(c *gin.Context, nested, packages bool) {
 	if nested {
 		allowed = []string{"sourceMappingArtifactType", "limit", "cursor"}
 	}
-	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, allowed...)
+	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes, allowed...)
 	if !artifactmodel.ValidVersion(version) || nested && !artifactmodel.ValidLogicalType(c.Param("artifactType")) {
 		s.writeArtifactValidationError(c, InvalidRequest)
 		return
@@ -513,7 +513,7 @@ func (s *Server) mappingMetadata(c *gin.Context) {
 		s.writeArtifactValidationError(c, InvalidRequest)
 		return
 	}
-	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery); err != nil {
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
 		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
 	}
@@ -535,7 +535,7 @@ func (s *Server) mappingPackage(c *gin.Context) {
 		s.writeArtifactValidationError(c, InvalidRequest)
 		return
 	}
-	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery); err != nil {
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
 		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
 	}

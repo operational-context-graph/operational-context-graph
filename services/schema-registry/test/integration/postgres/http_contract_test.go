@@ -52,6 +52,12 @@ func requestNetwork(t *testing.T, client *http.Client, method, target, tag strin
 func boundaryServer(store *storage.Store, checker storage.ReadinessChecker) *httpapi.Server {
 	reader := release.NewPostgresReader(store)
 	return httpapi.NewWithServices(introspection.Config{
+		Server: introspection.ServerConfig{
+			MaxRequestTargetBytes: 16 * 1024,
+			MaxHeaderFieldBytes:   8 * 1024,
+			MaxHeaderBytes:        32 * 1024,
+			MaxQueryValueBytes:    8 * 1024,
+		},
 		Database:  introspection.DatabaseConfig{QueryTimeout: 5 * time.Second},
 		Admission: introspection.AdmissionConfig{MaxInFlight: 3},
 	}, checker, release.New(reader), artifact.New(reader))

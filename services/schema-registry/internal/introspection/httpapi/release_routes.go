@@ -74,7 +74,7 @@ func defaultDiscoveryLinks(version string) v1.Links {
 // listReleases serves a descending activation page bound to the cursor's original snapshot ceiling.
 func (s *Server) listReleases(c *gin.Context) {
 	// Reject unknown, duplicate, or malformed query parameters before applying page-size bounds.
-	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, "limit", "cursor")
+	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes, "limit", "cursor")
 	if err != nil {
 		s.writeReleaseValidationError(c, InvalidQueryParameter)
 		return
@@ -214,7 +214,7 @@ func (s *Server) releaseManifest(c *gin.Context) {
 // changes validates comparison endpoints and serves their net change summary rather than intermediate changes.
 func (s *Server) changes(c *gin.Context) {
 	// Require two valid endpoints before the service establishes ancestry and computes their net difference.
-	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, "from", "to")
+	values, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes, "from", "to")
 	if err != nil || values.Get("from") == "" || values.Get("to") == "" || !artifactmodel.ValidVersion(values.Get("from")) || !artifactmodel.ValidVersion(values.Get("to")) {
 		s.writeReleaseValidationError(c, InvalidQueryParameter)
 		return

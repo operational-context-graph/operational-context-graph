@@ -4,6 +4,7 @@ package introspection
 import (
 	"fmt"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"strings"
@@ -23,7 +24,7 @@ const (
 
 // Config is the validated runtime configuration.
 type Config struct {
-	// Server configures the HTTP listener and request and shutdown timeouts.
+	// Server configures the HTTP listener, request size limits, and request and shutdown timeouts.
 	Server ServerConfig `koanf:"server"`
 	// Database configures PostgreSQL connectivity, connection pool capacity, and transaction timeouts.
 	Database DatabaseConfig `koanf:"database"`
@@ -33,12 +34,20 @@ type Config struct {
 	Logging LoggingConfig `koanf:"logging"`
 }
 
-// ServerConfig bounds listener behavior and request and shutdown lifetimes.
+// ServerConfig bounds listener behavior, request sizes, and request and shutdown lifetimes.
 type ServerConfig struct {
 	// Host is the address on which the HTTP server listens.
 	Host string `koanf:"host" validate:"required"`
 	// Port is the TCP port on which the HTTP server listens.
 	Port int `koanf:"port" validate:"min=1,max=65535"`
+	// MaxRequestTargetBytes limits the request target size.
+	MaxRequestTargetBytes int `koanf:"max_request_target_bytes" validate:"gt=0"`
+	// MaxHeaderFieldBytes limits each decoded header name and value pair.
+	MaxHeaderFieldBytes int `koanf:"max_header_field_bytes" validate:"gt=0"`
+	// MaxHeaderBytes limits the aggregate decoded header size, counting repeated names.
+	MaxHeaderBytes int `koanf:"max_header_bytes" validate:"gt=0"`
+	// MaxQueryValueBytes limits each decoded query parameter value.
+	MaxQueryValueBytes int `koanf:"max_query_value_bytes" validate:"gt=0"`
 	// ReadHeaderTimeout limits the time spent reading request headers.
 	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout" validate:"gt=0"`
 	// ReadTimeout limits the time spent reading an entire request, including its body.
@@ -146,13 +155,17 @@ func LoadFromFile(path string) (*Config, error) {
 func defaults() *Config {
 	return &Config{
 		Server: ServerConfig{
-			Host:              "0.0.0.0",
-			Port:              8081,
-			ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout:       15 * time.Second,
-			WriteTimeout:      30 * time.Second,
-			IdleTimeout:       60 * time.Second,
-			ShutdownTimeout:   30 * time.Second,
+			Host:                  "0.0.0.0",
+			Port:                  8081,
+			MaxRequestTargetBytes: 16 * 1024,
+			MaxHeaderFieldBytes:   8 * 1024,
+			MaxHeaderBytes:        32 * 1024,
+			MaxQueryValueBytes:    8 * 1024,
+			ReadHeaderTimeout:     10 * time.Second,
+			ReadTimeout:           15 * time.Second,
+			WriteTimeout:          30 * time.Second,
+			IdleTimeout:           60 * time.Second,
+			ShutdownTimeout:       30 * time.Second,
 		},
 		Database: DatabaseConfig{
 			PoolMaxConnections:       8,
@@ -172,6 +185,10 @@ func defaults() *Config {
 func (c Config) validate() error {
 	if err := validator.New().Struct(c); err != nil {
 		return fmt.Errorf("validate configuration: %w", err)
+	}
+	// Leave room for net/http's additional 4 KiB read allowance without overflowing its integer limit.
+	if c.Server.MaxRequestTargetBytes > (math.MaxInt - 4096 - c.Server.MaxHeaderBytes) {
+		return fmt.Errorf("validate configuration: server request target and header limits exceed HTTP transport capacity")
 	}
 	if err := c.Database.validate(); err != nil {
 		return err

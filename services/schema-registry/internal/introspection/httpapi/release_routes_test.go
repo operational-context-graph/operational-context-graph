@@ -775,6 +775,21 @@ func TestReleaseDescriptorExposesCompleteChangeSummary(t *testing.T) {
 	assert.Contains(t, response.Body.String(), `"changes":{"compatibility":"initial","artifacts":[],"schemaContextBindings":[],"uriCatalog":[],"storageCatalog":[]}`)
 }
 
+// TestReleaseQueryUsesConfiguredLimit verifies route parsing applies the configured decoded query value limit.
+func TestReleaseQueryUsesConfiguredLimit(t *testing.T) {
+	server := releaseTestServer(&releaseTestSnapshot{
+		current: model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1},
+		releases: []model.Release{{
+			SchemaVersion: "1.0.0", ActivationSequence: 1,
+			ManifestDigest: "sha-256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		}},
+	})
+	server.cfg.Server.MaxQueryValueBytes = 1
+	assert.Equal(t, http.StatusBadRequest, serveStatus(server, "/v1/releases?limit=10"))
+	server.cfg.Server.MaxQueryValueBytes = 2
+	assert.Equal(t, http.StatusOK, serveStatus(server, "/v1/releases?limit=10"))
+}
+
 // serveStatus obtains an in-process GET status for route failure assertions.
 func serveStatus(server *Server, path string) int {
 	// Execute a complete in-process GET while discarding body details irrelevant to the caller's status assertion.

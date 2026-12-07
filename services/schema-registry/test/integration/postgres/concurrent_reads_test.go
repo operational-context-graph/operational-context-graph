@@ -122,6 +122,12 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 	require.NoError(t, err)
 	reader := observedReadBoundary{release.NewPostgresReader(store)}
 	server := httpapi.NewWithServices(introspection.Config{
+		Server: introspection.ServerConfig{
+			MaxRequestTargetBytes: 16 * 1024,
+			MaxHeaderFieldBytes:   8 * 1024,
+			MaxHeaderBytes:        32 * 1024,
+			MaxQueryValueBytes:    8 * 1024,
+		},
 		Database:  introspection.DatabaseConfig{QueryTimeout: 15 * time.Second},
 		Admission: introspection.AdmissionConfig{MaxInFlight: 20},
 	}, nil, release.New(reader), usecase.New(reader))

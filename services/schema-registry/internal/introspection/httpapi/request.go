@@ -7,23 +7,17 @@ import (
 	"slices"
 	"strings"
 
+	config "github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/config/introspection"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/artifact"
-)
-
-const (
-	maxRequestTargetBytes = 16 * 1024
-	maxHeaderFieldBytes   = 8 * 1024
-	maxHeaderBytes        = 32 * 1024
-	maxQueryValueBytes    = 8 * 1024
 )
 
 var errInvalidRequest = errors.New("invalid request")
 
-// ValidateRequestMetadata rejects malformed and over-budget read requests
-// before route-specific parsing or database acquisition.
-func ValidateRequestMetadata(request *http.Request) error {
+// ValidateRequestMetadata rejects malformed and over-budget read requests before
+// route-specific parsing or database acquisition, using the configured server limits.
+func ValidateRequestMetadata(request *http.Request, cfg config.ServerConfig) error {
 	// Bound the request target and restrict methods before inspecting bodies or headers.
-	if request == nil || len(request.RequestURI) > maxRequestTargetBytes {
+	if request == nil || len(request.RequestURI) > cfg.MaxRequestTargetBytes {
 		return errInvalidRequest
 	}
 	if request.Method != http.MethodGet && request.Method != http.MethodHead {
@@ -51,20 +45,20 @@ func ValidateRequestMetadata(request *http.Request) error {
 	for name, values := range request.Header {
 		for _, value := range values {
 			fieldSize := len(name) + len(value)
-			if fieldSize > maxHeaderFieldBytes {
+			if fieldSize > cfg.MaxHeaderFieldBytes {
+				return errInvalidRequest
+			}
+			if fieldSize > cfg.MaxHeaderBytes-total {
 				return errInvalidRequest
 			}
 			total += fieldSize
-			if total > maxHeaderBytes {
-				return errInvalidRequest
-			}
 		}
 	}
 	return nil
 }
 
-// ValidateQuery permits exactly the named parameters and bounded decoded values.
-func ValidateQuery(values url.Values, allowed ...string) error {
+// ValidateQuery permits exactly the named parameters and limits each decoded value to the given size limit.
+func ValidateQuery(values url.Values, maxQueryValueBytes int, allowed ...string) error {
 	// Duplicate and empty values are ambiguous even when the parameter name itself is permitted.
 	permitted := make(map[string]struct{}, len(allowed))
 	for _, name := range allowed {
@@ -80,15 +74,15 @@ func ValidateQuery(values url.Values, allowed ...string) error {
 }
 
 // ParseAndValidateQuery rejects malformed percent escapes before validating the
-// decoded values that route handlers consume.
-func ParseAndValidateQuery(raw string, allowed ...string) (url.Values, error) {
+// decoded values that route handlers consume against the given size limit.
+func ParseAndValidateQuery(raw string, maxQueryValueBytes int, allowed ...string) (url.Values, error) {
 	// Reject decoding errors rather than accepting the partial values returned by the URL parser.
 	values, err := url.ParseQuery(raw)
 	if err != nil {
 		return nil, errInvalidRequest
 	}
 	// Apply route-specific names and decoded-value bounds only after complete parsing succeeds.
-	if err := ValidateQuery(values, allowed...); err != nil {
+	if err := ValidateQuery(values, maxQueryValueBytes, allowed...); err != nil {
 		return nil, err
 	}
 	return values, nil

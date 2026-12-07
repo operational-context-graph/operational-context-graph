@@ -99,11 +99,50 @@ func TestProbesSupportGetAndHead(t *testing.T) {
 	}
 }
 
+// TestServerUsesConfiguredMetadataLimits verifies middleware rejects requests above each configured metadata limit.
+func TestServerUsesConfiguredMetadataLimits(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		configure func(*introspection.ServerConfig)
+		request   *http.Request
+	}{
+		{
+			"target",
+			func(c *introspection.ServerConfig) { c.MaxRequestTargetBytes = 1 },
+			httptest.NewRequest(http.MethodGet, "/v1/limits", nil),
+		},
+		{
+			"field",
+			func(c *introspection.ServerConfig) { c.MaxHeaderFieldBytes = 6 },
+			requestWithHeader("X-Test", "a"),
+		},
+		{
+			"aggregate",
+			func(c *introspection.ServerConfig) { c.MaxHeaderBytes = 6 },
+			requestWithHeader("X-Test", "a"),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := testConfig()
+			test.configure(&cfg.Server)
+			server := New(cfg, &fakeChecker{})
+			server.api.GET("/limits", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+			test.request.URL.Path = "/v1/limits"
+			response := httptest.NewRecorder()
+			server.Handler().ServeHTTP(response, test.request)
+			assert.Equal(t, http.StatusBadRequest, response.Code)
+		})
+	}
+}
+
 // TestServerBoundsHeaderBlockBeforeGin verifies net/http rejects oversized wire headers before the request reaches Gin or readiness checks.
 func TestServerBoundsHeaderBlockBeforeGin(t *testing.T) {
 	// Replace routing with a call sentinel so wire-level rejection can prove no application handler ran.
-	server := New(testConfig(), &fakeChecker{})
-	assert.Equal(t, maxRequestTargetBytes+maxHeaderBytes, server.http.MaxHeaderBytes)
+	cfg := testConfig()
+	cfg.Server.MaxRequestTargetBytes = 1024
+	cfg.Server.MaxHeaderBytes = 2048
+	server := New(cfg, &fakeChecker{})
+	assert.Equal(t, cfg.Server.MaxRequestTargetBytes+cfg.Server.MaxHeaderBytes, server.http.MaxHeaderBytes)
 	handlerCalls := make(chan struct{}, 1)
 	server.http.Handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		handlerCalls <- struct{}{}
@@ -477,13 +516,17 @@ func testConfig() introspection.Config {
 	// Use loopback ephemeral listeners, one admission slot, and short explicit budgets without external configuration.
 	return introspection.Config{
 		Server: introspection.ServerConfig{
-			Host:              "127.0.0.1",
-			Port:              0,
-			ReadHeaderTimeout: time.Second,
-			ReadTimeout:       time.Second,
-			WriteTimeout:      time.Second,
-			IdleTimeout:       time.Second,
-			ShutdownTimeout:   time.Second,
+			Host:                  "127.0.0.1",
+			Port:                  0,
+			MaxRequestTargetBytes: 16 * 1024,
+			MaxHeaderFieldBytes:   8 * 1024,
+			MaxHeaderBytes:        32 * 1024,
+			MaxQueryValueBytes:    8 * 1024,
+			ReadHeaderTimeout:     time.Second,
+			ReadTimeout:           time.Second,
+			WriteTimeout:          time.Second,
+			IdleTimeout:           time.Second,
+			ShutdownTimeout:       time.Second,
 		},
 		Database:  introspection.DatabaseConfig{QueryTimeout: time.Second},
 		Admission: introspection.AdmissionConfig{MaxInFlight: 1, RetryInterval: time.Second},
