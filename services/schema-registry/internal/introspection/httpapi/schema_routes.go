@@ -159,6 +159,11 @@ func (s *Server) schemaMetadata(c *gin.Context) {
 		s.writeArtifactValidationError(c, InvalidRequest)
 		return
 	}
+	// Individual schema descriptors define no query parameters.
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
+		s.writeArtifactValidationError(c, InvalidQueryParameter)
+		return
+	}
 	value, err := s.artifacts.ReleaseDescriptor(c.Request.Context(), version, "schema", artifactType)
 	if err != nil {
 		s.writeArtifactError(c, err, SchemaNotInRelease)
@@ -173,6 +178,11 @@ func (s *Server) schemaContent(c *gin.Context) {
 	version, artifactType := c.Param("schemaVersion"), c.Param("artifactType")
 	if !validSchemaPath(version, artifactType) {
 		s.writeArtifactValidationError(c, InvalidRequest)
+		return
+	}
+	// Reject unsupported queries before loading selected schema bytes.
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
+		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
 	}
 	value, err := s.artifacts.GetReleaseArtifact(c.Request.Context(), version, "schema", artifactType)
@@ -249,6 +259,11 @@ func (s *Server) schemaPackage(c *gin.Context) {
 	version, artifactType := c.Param("schemaVersion"), c.Param("artifactType")
 	if !validSchemaPath(version, artifactType) {
 		s.writeArtifactValidationError(c, InvalidRequest)
+		return
+	}
+	// Complete schema packages define no query parameters.
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
+		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
 	}
 	value, err := s.artifacts.SchemaPackage(c.Request.Context(), version, artifactType)
@@ -569,6 +584,11 @@ func (s *Server) schemaStores(c *gin.Context) {
 	version, artifactType := c.Param("schemaVersion"), c.Param("artifactType")
 	if !validSchemaPath(version, artifactType) {
 		s.writeArtifactValidationError(c, InvalidRequest)
+		return
+	}
+	// Complete logical placement sets define no query parameters.
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
+		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
 	}
 	// Load verified schema identity and logical placements together inside one service snapshot.

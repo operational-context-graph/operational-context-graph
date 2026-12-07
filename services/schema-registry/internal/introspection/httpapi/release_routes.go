@@ -43,6 +43,11 @@ func (s *Server) registerReleaseRoutes() {
 
 // registry serves current release identity and server-owned discovery links from one read snapshot.
 func (s *Server) registry(c *gin.Context) {
+	// This resource defines no query parameters; preserve registry-availability precedence when rejecting them.
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
+		s.writeReleaseValidationError(c, InvalidQueryParameter)
+		return
+	}
 	// Resolve current identity and digest through one service read boundary.
 	value, err := s.releases.Discovery(c.Request.Context())
 	if err != nil {
@@ -170,6 +175,11 @@ func (s *Server) releaseDescriptor(c *gin.Context) {
 		s.writeReleaseValidationError(c, InvalidRequest)
 		return
 	}
+	// Reject unsupported queries before loading the selected resource.
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
+		s.writeReleaseValidationError(c, InvalidQueryParameter)
+		return
+	}
 	value, err := s.releases.Get(c.Request.Context(), version)
 	if err != nil {
 		s.writeReleaseError(c, err)
@@ -185,6 +195,11 @@ func (s *Server) releaseManifest(c *gin.Context) {
 	version := c.Param("schemaVersion")
 	if !artifactmodel.ValidVersion(version) {
 		s.writeReleaseValidationError(c, InvalidRequest)
+		return
+	}
+	// Reject unsupported queries before loading or negotiating manifest bytes.
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
+		s.writeReleaseValidationError(c, InvalidQueryParameter)
 		return
 	}
 	value, err := s.releases.Get(c.Request.Context(), version)

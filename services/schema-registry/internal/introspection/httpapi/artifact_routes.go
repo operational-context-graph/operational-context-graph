@@ -274,6 +274,11 @@ func (s *Server) releaseArtifact(c *gin.Context) {
 		s.writeArtifactValidationError(c, invalidArtifactPathCode(kind))
 		return
 	}
+	// Individual artifact descriptors define no query parameters.
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
+		s.writeArtifactValidationError(c, InvalidQueryParameter)
+		return
+	}
 	// Load complete relationship metadata and distinguish absent selections from absent releases.
 	value, err := s.artifacts.ReleaseDescriptor(c.Request.Context(), version, kind, artifactType)
 	if err != nil {
@@ -291,6 +296,11 @@ func (s *Server) artifactMetadata(c *gin.Context) {
 		s.writeArtifactValidationError(c, InvalidRequest)
 		return
 	}
+	// Immutable metadata resources define no query parameters.
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
+		s.writeArtifactValidationError(c, InvalidQueryParameter)
+		return
+	}
 	// Resolve the descriptor without selecting a release or adding release-dependent relationship links.
 	value, err := s.artifacts.ImmutableDescriptor(c.Request.Context(), revision)
 	if err != nil {
@@ -306,6 +316,11 @@ func (s *Server) artifactPayload(c *gin.Context) {
 	revision := c.Param("artifactRevision")
 	if !artifactmodel.ValidRevision(revision) {
 		s.writeArtifactValidationError(c, InvalidRequest)
+		return
+	}
+	// Reject unsupported queries before loading immutable payload bytes.
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
+		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
 	}
 	value, err := s.artifacts.GetArtifact(c.Request.Context(), revision)
@@ -327,6 +342,11 @@ func (s *Server) artifactResource(c *gin.Context) {
 	revision, name := c.Param("artifactRevision"), c.Param("resourceName")
 	if !artifactmodel.ValidRevision(revision) || !artifactmodel.ValidResourceName(name) {
 		s.writeArtifactValidationError(c, InvalidRequest)
+		return
+	}
+	// Named resources define no query parameters.
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
+		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
 	}
 	// Resolve owner visibility, named content, and ownership inside one service snapshot.
@@ -354,6 +374,11 @@ func (s *Server) canonicalResource(c *gin.Context) {
 	}
 	if !artifactmodel.ValidLogicalType(artifactType) || !artifactmodel.ValidRevision(revision) {
 		s.writeArtifactValidationError(c, InvalidRequest)
+		return
+	}
+	// Canonical content paths define no query parameters.
+	if _, err := ParseAndValidateQuery(c.Request.URL.RawQuery, s.cfg.Server.MaxQueryValueBytes); err != nil {
+		s.writeArtifactValidationError(c, InvalidQueryParameter)
 		return
 	}
 	value, err := s.artifacts.GetArtifact(c.Request.Context(), revision)

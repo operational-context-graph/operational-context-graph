@@ -10,6 +10,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/introspection/release"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/storage/postgres"
 )
 
 // TestValidateRequestMetadata verifies bodyless GET requests pass and unsupported methods, bodies, codings, and exceeded target/header budgets fail.
@@ -63,6 +67,99 @@ func TestValidateQueryAndIdentifiers(t *testing.T) {
 	assert.NoError(t, ValidateIdentifier(strings.Repeat("a", 255)))
 	assert.Error(t, ValidateIdentifier(".."))
 	assert.Error(t, ValidateResourceName("a/b"))
+}
+
+// TestNonCollectionRoutesRejectQueries verifies every parameterless API resource rejects unsupported query parameters.
+func TestNonCollectionRoutesRejectQueries(t *testing.T) {
+	// Arrange healthy selections, relationships, and canonical manifest bytes so every queryless route can succeed.
+	fixture := mappingFixture()
+	current := fixture.releases["1.0.0"]
+	current.ManifestBytes = mustTestManifest(t)
+	fixture.releases["1.0.0"] = current
+	paths := []string{
+		"/v1/registry",
+		"/v1/releases/1.0.0",
+		"/v1/releases/1.0.0/manifest",
+		"/v1/releases/1.0.0/artifacts/schema/device",
+		"/v1/artifacts/rev-schema/metadata",
+		"/v1/artifacts/rev-schema",
+		"/v1/artifacts/rev-schema/resources/example",
+		"/v1/resources/schema/device/rev-schema",
+		"/v1/releases/1.0.0/schemas/device",
+		"/v1/releases/1.0.0/schemas/device/content",
+		"/v1/releases/1.0.0/schemas/device/contexts",
+		"/v1/releases/1.0.0/schemas/device/package",
+		"/v1/releases/1.0.0/schemas/device/stores",
+		mappingBase,
+		mappingBase + "/package",
+	}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			server := artifactTestServer(fixture)
+			// Establish a successful baseline so missing routes or invalid fixtures cannot masquerade as query rejection.
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				response := serveArtifactRequest(server, method, path)
+				require.Equal(t, http.StatusOK, response.Code, "%s: %s", method, response.Body.String())
+			}
+
+			// Exercise unknown names, collection-only parameters, empty values, duplicates, encoded names, and malformed syntax.
+			for _, query := range []string{
+				"unknown=x", "cursor=x", "limit=1", "unknown=", "unknown",
+				"unknown=x&unknown=y", "%75nknown=x", "unknown=%zz", "unknown=x;y=z",
+			} {
+				t.Run(query, func(t *testing.T) {
+					for _, variant := range []struct {
+						name, method, condition string
+					}{
+						{"GET", http.MethodGet, ""},
+						{"conditional GET", http.MethodGet, "*"},
+						{"HEAD", http.MethodHead, ""},
+					} {
+						t.Run(variant.name, func(t *testing.T) {
+							// Execute the full handler stack; wildcard validators MUST NOT hide invalid queries behind a 304 response.
+							request := httptest.NewRequest(variant.method, path+"?"+query, nil)
+							request.Header.Set("If-None-Match", variant.condition)
+							response := httptest.NewRecorder()
+							server.Handler().ServeHTTP(response, request)
+
+							// Verify the stable error, resolved current version, and absence of success or selected-resource metadata.
+							assert.Equal(t, http.StatusBadRequest, response.Code)
+							assert.Equal(t, "1.0.0", response.Header().Get("Schema-Version"))
+							for _, header := range []string{
+								"Selected-Schema-Version",
+								"ETag",
+								"Digest",
+								"Manifest-Digest",
+								"Artifact-Revision",
+								"Resource-Name",
+							} {
+								assert.Empty(t, response.Header().Get(header), header)
+							}
+							if variant.method == http.MethodHead {
+								assert.Empty(t, response.Body.String())
+							} else {
+								assert.Contains(t, response.Body.String(), `"code":"invalid-query-parameter"`)
+							}
+						})
+					}
+				})
+			}
+
+			// Remove registry availability and preserve its precedence over application-level query errors for both methods.
+			server.releases = release.New(releaseTestReader{err: postgres.ErrNoActiveRelease})
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				response := serveArtifactRequest(server, method, path+"?unknown=x")
+				assert.Equal(t, http.StatusServiceUnavailable, response.Code)
+				assert.Empty(t, response.Header().Get("Schema-Version"))
+				assert.Empty(t, response.Header().Get("Selected-Schema-Version"))
+				if method == http.MethodHead {
+					assert.Empty(t, response.Body.String())
+				} else {
+					assert.Contains(t, response.Body.String(), `"code":"no-active-release"`)
+				}
+			}
+		})
+	}
 }
 
 // TestConfiguredMetadataLimits verifies inclusive boundaries for smaller and larger configured limits.
