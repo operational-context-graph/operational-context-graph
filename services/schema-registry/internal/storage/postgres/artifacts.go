@@ -30,6 +30,11 @@ WHERE a.artifact_revision = $1`
 		return model.Artifact{}, err
 	}
 
+	// Verify immutable metadata against every activated release selecting this revision, including historical releases.
+	if err := s.verifyRevisionProjection(ctx, revision, model.ProjectionArtifact); err != nil {
+		return model.Artifact{}, err
+	}
+
 	// Reject stored content whose exact bytes disagree with the declared size, digest, or artifact limit.
 	if !validBytes(retrievedArtifact.Payload.Bytes, retrievedArtifact.Payload.Size, retrievedArtifact.Payload.Digest) {
 		return model.Artifact{}, ErrInconsistentState

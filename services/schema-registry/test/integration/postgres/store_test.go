@@ -298,9 +298,17 @@ func (suite *readStoreSuite) TestRevisionProjectionReadsVerifyAllSelections() {
 	suite.Require().NoError(err)
 	_, err = suite.Database.ExecContext(suite.Context, `INSERT INTO schema_registry.artifact_dependencies (artifact_revision, dependency_kind, dependency_artifact_type, dependency_revision) VALUES ('unexpected-r1', 'schema', 'device', 'rev-device-v1')`)
 	suite.Require().NoError(err)
-	// Exercise revision-scoped resource and dependency reads against every release selecting that revision.
-	for _, family := range []model.ProjectionFamily{model.ProjectionResource, model.ProjectionDependency} {
+	// Exercise artifact, resource, and dependency reads against every activated release selecting the reused revision.
+	for _, family := range []model.ProjectionFamily{model.ProjectionArtifact, model.ProjectionResource, model.ProjectionDependency} {
 		read := func(ctx context.Context, snapshot *storage.Snapshot) error {
+			if family == model.ProjectionArtifact {
+				// Immutable metadata must retain authoritative checks beyond the current release's selection.
+				value, err := snapshot.Artifact(ctx, "rev-device-v1")
+				if err != nil {
+					suite.Empty(value, "failed verification must not expose artifact metadata or bytes")
+				}
+				return err
+			}
 			if family == model.ProjectionResource {
 				_, err := snapshot.Resources(ctx, "rev-device-v1")
 				return err

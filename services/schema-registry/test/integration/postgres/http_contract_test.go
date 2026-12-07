@@ -67,13 +67,14 @@ func boundaryServer(store *storage.Store, checker storage.ReadinessChecker) *htt
 	}, checker, release.New(reader), artifact.New(reader))
 }
 
-// TestPopulatedRuntimeHTTPContract verifies runtime-role reads expose exact content, version headers,
-// GET/HEAD validators, redirects, and cross-kind/history pagination over HTTP.
-func (s *runtimePoolSuite) TestPopulatedRuntimeHTTPContract() {
+// runtimeHTTPServer loads isolated activated fixtures and serves production HTTP routes through the runtime-role pool.
+func (s *runtimePoolSuite) runtimeHTTPServer(fixtures ...registryFixture) (*sql.DB, *httptest.Server, *http.Client) {
 	// Use an administrative handle for fixture setup while keeping request reads on the runtime-role pool.
 	t := s.T()
+	t.Helper()
+	require.NotEmpty(t, fixtures)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	database, err := sql.Open("pgx", s.config.URL)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, database.Close()) })
@@ -86,30 +87,14 @@ func (s *runtimePoolSuite) TestPopulatedRuntimeHTTPContract() {
 		require.NoError(t, goose.UpContext(cleanup, database, migrationDirectory()))
 	})
 
-	// Build a connected three-release history with revision reuse and a complete candidate mapping release.
-	initial := registryFixture{
-		version: "1.0.0",
-		artifacts: []artifactmodel.Artifact{
-			fixtureSchema("device", "device-r1", "1.0.0", []byte("true"), nil),
-		},
-	}
-	previous := fixtureRelease(t, initial)
-	next := registryFixture{
-		version:  "1.1.0",
-		previous: &previous,
-		artifacts: []artifactmodel.Artifact{
-			initial.artifacts[0],
-			fixtureSchema("location", "location-r1", "1.1.0", []byte("false"), nil),
-		},
-	}
-	previousNext := fixtureRelease(t, next)
-	candidate := candidateFixture(t)
-	candidate.previous = &previousNext
-	for _, fixture := range []registryFixture{initial, next, candidate} {
+	// Activate fixtures in their supplied order and use the final release as current.
+	sequences := make(map[string]int64, len(fixtures))
+	for index, fixture := range fixtures {
 		_, loadErr := loadValidatedFixture(t, ctx, database, fixture)
 		require.NoError(t, loadErr)
+		sequences[fixture.version] = int64(index + 1)
 	}
-	require.NoError(t, prepopulateReadModelState(ctx, database, candidate.version, map[string]int64{"1.0.0": 1, "1.1.0": 2, candidate.version: 3}))
+	require.NoError(t, prepopulateReadModelState(ctx, database, fixtures[len(fixtures)-1].version, sequences))
 
 	// Wire production services to the runtime pool and expose them through a real HTTP server.
 	pool, err := storage.Open(ctx, s.config)
@@ -134,6 +119,33 @@ func (s *runtimePoolSuite) TestPopulatedRuntimeHTTPContract() {
 		Timeout:       5 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	return database, server, client
+}
+
+// TestPopulatedRuntimeHTTPContract verifies runtime-role reads expose exact content, version headers,
+// GET/HEAD validators, redirects, and cross-kind/history pagination over HTTP.
+func (s *runtimePoolSuite) TestPopulatedRuntimeHTTPContract() {
+	// Build a connected three-release history with revision reuse and a complete candidate mapping release.
+	t := s.T()
+	initial := registryFixture{
+		version: "1.0.0",
+		artifacts: []artifactmodel.Artifact{
+			fixtureSchema("device", "device-r1", "1.0.0", []byte("true"), nil),
+		},
+	}
+	previous := fixtureRelease(t, initial)
+	next := registryFixture{
+		version:  "1.1.0",
+		previous: &previous,
+		artifacts: []artifactmodel.Artifact{
+			initial.artifacts[0],
+			fixtureSchema("location", "location-r1", "1.1.0", []byte("false"), nil),
+		},
+	}
+	previousNext := fixtureRelease(t, next)
+	candidate := candidateFixture(t)
+	candidate.previous = &previousNext
+	_, server, client := s.runtimeHTTPServer(initial, next, candidate)
 
 	// Exercise discovery, release metadata, packages, raw content, and change summaries through the same protocol checks.
 	for _, path := range []string{
@@ -213,6 +225,119 @@ func (s *runtimePoolSuite) TestPopulatedRuntimeHTTPContract() {
 	require.Len(t, history.Items, 1)
 	assert.Equal(t, "1.0.0", history.Items[0].SchemaVersion)
 	assert.Nil(t, history.NextCursor)
+}
+
+// TestImmutableArtifactMetadataDriftOverHTTP rejects metadata-only corruption through runtime-role immutable reads.
+func (s *runtimePoolSuite) TestImmutableArtifactMetadataDriftOverHTTP() {
+	// Activate a historical artifact and a successor that no longer selects it, independently of other test cases.
+	t := s.T()
+	ctx := t.Context()
+	initial := registryFixture{
+		version: "1.0.0",
+		artifacts: []artifactmodel.Artifact{
+			fixtureSchema("device", "device-r1", "1.0.0", []byte("true"), nil),
+		},
+	}
+	previous := fixtureRelease(t, initial)
+	current := registryFixture{
+		version: "1.1.0", previous: &previous,
+		artifacts: []artifactmodel.Artifact{
+			fixtureSchema("location", "location-r1", "1.1.0", []byte("false"), nil),
+		},
+	}
+	database, server, client := s.runtimeHTTPServer(initial, current)
+
+	// Capture immutable route baselines for a historical revision absent from the current release.
+	immutablePaths := []string{
+		"/v1/artifacts/device-r1/metadata",
+		"/v1/artifacts/device-r1",
+		"/v1/resources/schema/device/device-r1",
+	}
+	baselines := make(map[string]networkResult, len(immutablePaths))
+	for _, path := range immutablePaths {
+		baseline := requestNetwork(t, client, http.MethodGet, server.URL+path, "")
+		require.Equal(t, http.StatusOK, baseline.status, string(baseline.body))
+		require.NotEmpty(t, baseline.header.Get("ETag"))
+		baselines[path] = baseline
+	}
+
+	// Alter metadata alone so valid payload bytes, size, and digest cannot mask manifest conflicts.
+	for _, mutation := range []struct {
+		name      string
+		statement string
+		altered   string
+		original  any
+	}{
+		{
+			name: "media type", statement: `UPDATE schema_registry.artifacts SET payload_media_type = $1 WHERE artifact_revision = 'device-r1'`,
+			altered: "application/json", original: initial.artifacts[0].Payload.MediaType,
+		},
+		{
+			name: "schema class", statement: `UPDATE schema_registry.artifacts SET schema_class = $1 WHERE artifact_revision = 'device-r1'`,
+			altered: "identifier-type", original: string(initial.artifacts[0].SchemaClass),
+		},
+		{
+			name: "canonical URI", statement: `UPDATE schema_registry.artifacts SET canonical_uri = $1 WHERE artifact_revision = 'device-r1'`,
+			altered: fixtureOrigin + "/v1/resources/schema/other/device-r1", original: initial.artifacts[0].CanonicalURI,
+		},
+		{
+			name: "extensions", statement: `UPDATE schema_registry.artifacts SET extensions = $1::jsonb WHERE artifact_revision = 'device-r1'`,
+			altered: `{"example.test/drift":true}`, original: nil,
+		},
+	} {
+		t.Run("immutable metadata drift/"+mutation.name, func(t *testing.T) {
+			// Restore metadata even after an assertion failure, keeping each mutation independent.
+			t.Cleanup(func() {
+				_, restoreErr := database.ExecContext(ctx, mutation.statement, mutation.original)
+				require.NoError(t, restoreErr)
+			})
+			result, err := database.ExecContext(ctx, mutation.statement, mutation.altered)
+			require.NoError(t, err)
+			count, err := result.RowsAffected()
+			require.NoError(t, err)
+			require.EqualValues(t, 1, count)
+
+			// Confirm the corruption leaves every stored byte-integrity input unchanged.
+			var payload []byte
+			var digest string
+			var size int64
+			require.NoError(t, database.QueryRowContext(ctx, `SELECT payload_bytes, payload_digest, payload_size FROM schema_registry.artifacts WHERE artifact_revision = 'device-r1'`).Scan(&payload, &digest, &size))
+			require.Equal(t, initial.artifacts[0].PayloadBytes, payload)
+			require.Equal(t, initial.artifacts[0].Payload.Digest, digest)
+			require.Equal(t, initial.artifacts[0].Payload.Size, size)
+
+			// GET and HEAD must reject drift before an old validator can produce conditional success.
+			for _, path := range immutablePaths {
+				for _, method := range []string{http.MethodGet, http.MethodHead} {
+					response := requestNetwork(t, client, method, server.URL+path, baselines[path].header.Get("ETag"))
+					assert.Equal(t, http.StatusInternalServerError, response.status, "%s %s: %s", method, path, response.body)
+					assert.Equal(t, current.version, response.header.Get("Schema-Version"))
+					assert.Empty(t, response.header.Get("Selected-Schema-Version"))
+					assert.Empty(t, response.header.Get("ETag"))
+					if method == http.MethodHead {
+						assert.Empty(t, response.body)
+						continue
+					}
+					// Failed GET responses carry only the integrity error, never successful artifact content.
+					var envelope struct {
+						Error struct {
+							Code string `json:"code"`
+						} `json:"error"`
+					}
+					require.NoError(t, json.Unmarshal(response.body, &envelope))
+					assert.Equal(t, "inconsistent-registry-state", envelope.Error.Code)
+				}
+			}
+		})
+	}
+
+	// Restored metadata must recover the original representations and validators after failed reads.
+	for _, path := range immutablePaths {
+		response := requestNetwork(t, client, http.MethodGet, server.URL+path, "")
+		assert.Equal(t, http.StatusOK, response.status, string(response.body))
+		assert.Equal(t, baselines[path].body, response.body)
+		assert.Equal(t, baselines[path].header.Get("ETag"), response.header.Get("ETag"))
+	}
 }
 
 // TestPackagePageRejectsCorruptLaterProgramOverHTTP verifies a later corrupt program defeats conditional success and

@@ -176,6 +176,12 @@ func TestStorageMissingRowsHaveStableClassification(t *testing.T) {
 			_, err := releaseManifestBytes(ctx, s.tx, "1.0.0")
 			return err
 		}, want: ErrNotFound},
+		{name: "missing immutable artifact", read: func(ctx context.Context, s *Snapshot) error {
+			// Preserve invisible revisions as not found before discovering selections or checking authoritative metadata.
+			value, err := s.Artifact(ctx, "revision")
+			require.Empty(t, value)
+			return err
+		}, want: ErrNotFound},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// Fail the initial row scan and verify the entry point's stable absence classification.
