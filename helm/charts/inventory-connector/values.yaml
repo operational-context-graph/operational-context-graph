@@ -6,7 +6,7 @@ fullnameOverride: ""
 image:
   repository: ghcr.io/operational-context-graph/inventory-connector
   tag: "0.0.1"
-  digest: ""
+  digest: "sha256:6392c7c50169355694109ed3801ac6244eaab428a001b3338ff2c4920f5045dc"
   pullPolicy: IfNotPresent
 
 netbox:
