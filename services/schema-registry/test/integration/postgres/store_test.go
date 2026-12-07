@@ -16,6 +16,7 @@ import (
 
 // TestReadStoreSuite runs visibility, integrity, pagination, ancestry, and concurrent snapshot checks against migrated PostgreSQL.
 func TestReadStoreSuite(t *testing.T) {
+	// Run all store contract methods with shared container setup and per-test migration isolation.
 	runPostgreSQLSuite(t, new(readStoreSuite))
 }
 
@@ -26,10 +27,12 @@ type readStoreSuite struct {
 
 // candidateStore persists a complete activated candidate release and supplies a bounded production read store with test-owned cleanup.
 func (suite *readStoreSuite) candidateStore() *storage.Store {
+	// Persist complete mapping candidates and explicitly supply their activated visibility state.
 	t := suite.T()
 	_, err := loadValidatedFixture(t, suite.Context, suite.Database, candidateFixture(t))
 	require.NoError(t, err)
 	require.NoError(t, prepopulateReadModelState(suite.Context, suite.Database, "8.0.0", map[string]int64{"8.0.0": 1}))
+	// Give each caller a production pool with bounded operations and test-owned cleanup.
 	pool, err := pgxpool.New(suite.Context, suite.DatabaseURL)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
@@ -46,6 +49,7 @@ func (suite *readStoreSuite) candidateStore() *storage.Store {
 
 // requireReleaseProjectionFailure verifies valid release reads before introducing one release-family integrity defect.
 func (suite *readStoreSuite) requireReleaseProjectionFailure(statement string, args ...any) {
+	// Share the same integrity expectations between direct release reads and release collection reads.
 	store := suite.candidateStore()
 	reads := []struct {
 		name string
@@ -69,9 +73,11 @@ func (suite *readStoreSuite) requireReleaseProjectionFailure(statement string, a
 			return err
 		}},
 	}
+	// Prove both paths work before the caller's mutation introduces a projection defect.
 	for _, read := range reads {
 		suite.Require().NoError(store.Read(suite.Context, read.read), read.name)
 	}
+	// Apply the defect outside the read store, then require both paths to reject inconsistent state.
 	_, err := suite.Database.ExecContext(suite.Context, statement, args...)
 	suite.Require().NoError(err)
 	for _, read := range reads {
@@ -81,34 +87,82 @@ func (suite *readStoreSuite) requireReleaseProjectionFailure(statement string, a
 
 // TestReleaseMetadataDrift verifies release columns cannot diverge from the authoritative manifest.
 func (suite *readStoreSuite) TestReleaseMetadataDrift() {
-	suite.requireReleaseProjectionFailure(`UPDATE schema_registry.releases SET source_commit = $1 WHERE schema_version = $2`, strings.Repeat("b", 40), "8.0.0")
+	// Change projected source metadata; the helper checks valid baselines and both release read paths afterward.
+	suite.requireReleaseProjectionFailure(
+		`UPDATE schema_registry.releases SET source_commit = $1 WHERE schema_version = $2`,
+		strings.Repeat("b", 40),
+		"8.0.0",
+	)
 }
 
-// TestCandidateMappingsAndParameterizedFilters verifies exact resolved filters, shared source candidates, unique mapping results, and ordered transformation/cardinality metadata.
+// TestCandidateMappingsAndParameterizedFilters verifies exact resolved filters, shared source candidates, unique
+// mapping results, and ordered transformation/cardinality metadata.
 func (suite *readStoreSuite) TestCandidateMappingsAndParameterizedFilters() {
+	// Load two mappings sharing one source and run all filter checks within a single snapshot.
 	store := suite.candidateStore()
 	require.NoError(suite.T(), store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
-		items, err := snapshot.ReleaseArtifacts(ctx, "8.0.0", model.ArtifactFilter{Kind: "source-mapping", SourceArtifactType: "candidate-source"}, nil, nil, 1000)
+		// Source filtering retains both candidates; target filtering distinguishes edge and repeated entity targets.
+		items, err := snapshot.ReleaseArtifacts(
+			ctx,
+			"8.0.0",
+			model.ArtifactFilter{Kind: "source-mapping", SourceArtifactType: "candidate-source"},
+			nil,
+			nil,
+			1000,
+		)
 		if err != nil {
 			return err
 		}
 		suite.Require().Len(items, 2)
-		filtered, err := snapshot.ReleaseArtifacts(ctx, "8.0.0", model.ArtifactFilter{Kind: "source-mapping", TargetArtifactType: "candidate-edge"}, nil, nil, 1000)
+
+		filtered, err := snapshot.ReleaseArtifacts(
+			ctx,
+			"8.0.0",
+			model.ArtifactFilter{Kind: "source-mapping", TargetArtifactType: "candidate-edge"},
+			nil,
+			nil,
+			1000,
+		)
 		if err != nil {
 			return err
 		}
 		suite.Require().Len(filtered, 1)
-		filtered, err = snapshot.ReleaseArtifacts(ctx, "8.0.0", model.ArtifactFilter{Kind: "source-mapping", TargetArtifactType: "candidate-entity"}, nil, nil, 1000)
+
+		filtered, err = snapshot.ReleaseArtifacts(
+			ctx,
+			"8.0.0",
+			model.ArtifactFilter{Kind: "source-mapping", TargetArtifactType: "candidate-entity"},
+			nil,
+			nil,
+			1000,
+		)
 		if err != nil {
 			return err
 		}
 		suite.Require().Len(filtered, 2, "repeated target references must not duplicate mappings")
-		filtered, err = snapshot.ReleaseArtifacts(ctx, "8.0.0", model.ArtifactFilter{Kind: "source-mapping", SourceArtifactType: "candidate-source", ArtifactType: "candidate-mapping-1", EngineLanguage: "publisher-engine", ExecutionProfile: "publisher-profile"}, nil, nil, 1)
+
+		// Combine exact source, identity, engine, and profile filters to select one candidate.
+		filtered, err = snapshot.ReleaseArtifacts(
+			ctx,
+			"8.0.0",
+			model.ArtifactFilter{
+				Kind:               "source-mapping",
+				SourceArtifactType: "candidate-source",
+				ArtifactType:       "candidate-mapping-1",
+				EngineLanguage:     "publisher-engine",
+				ExecutionProfile:   "publisher-profile",
+			},
+			nil,
+			nil,
+			1,
+		)
 		if err != nil {
 			return err
 		}
 		suite.Require().Len(filtered, 1)
 		suite.Equal("candidate-mapping-1", filtered[0].Type)
+
+		// Resolve full mapping details and verify optional conditions, transformation order, and cardinality.
 		detail, err := snapshot.SourceMappingByRevision(ctx, "8.0.0", "candidate-mapping-0-r1")
 		if err != nil {
 			return err
@@ -122,6 +176,8 @@ func (suite *readStoreSuite) TestCandidateMappingsAndParameterizedFilters() {
 			return err
 		}
 		suite.Nil(detail.Condition)
+
+		// Treat hostile-looking filter strings as literal values: they must neither broaden results nor break queries.
 		for _, hostile := range []string{"missing", "x' OR true --", "%", "/* query */", "SELECT", "\n", "é", strings.Repeat("x", 256)} {
 			values, err := snapshot.ReleaseArtifacts(ctx, "8.0.0", model.ArtifactFilter{Kind: "source-mapping", SourceArtifactType: hostile, EngineLanguage: hostile}, nil, nil, 1)
 			if err != nil {
@@ -136,9 +192,14 @@ func (suite *readStoreSuite) TestCandidateMappingsAndParameterizedFilters() {
 // TestOrderedMappingProjectionDrift verifies a changed transformation cardinality
 // disagrees with the authoritative descriptor and returns storage.ErrInconsistentState.
 func (suite *readStoreSuite) TestOrderedMappingProjectionDrift() {
+	// Change one stored transformation while leaving the authoritative descriptor unchanged.
 	store := suite.candidateStore()
-	_, err := suite.Database.ExecContext(suite.Context, `UPDATE schema_registry.source_mapping_transformations SET cardinality = 'many' WHERE mapping_revision = 'candidate-mapping-0-r1' AND ordinal = 0`)
+	_, err := suite.Database.ExecContext(
+		suite.Context,
+		`UPDATE schema_registry.source_mapping_transformations SET cardinality = 'many' WHERE mapping_revision = 'candidate-mapping-0-r1' AND ordinal = 0`,
+	)
 	suite.Require().NoError(err)
+	// Read through the production boundary and require integrity verification to reject the altered projection.
 	err = store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
 		_, mappingErr := snapshot.SourceMappingByRevision(ctx, "8.0.0", "candidate-mapping-0-r1")
 		return mappingErr
@@ -146,22 +207,33 @@ func (suite *readStoreSuite) TestOrderedMappingProjectionDrift() {
 	suite.ErrorIs(err, storage.ErrInconsistentState)
 }
 
-// TestCandidateAncillaryResources verifies ancillary metadata coexists with exact program bindings, dependencies, and separately retrievable ancillary bytes.
+// TestCandidateAncillaryResources verifies ancillary metadata coexists with exact program bindings, dependencies,
+// and separately retrievable ancillary bytes.
 func (suite *readStoreSuite) TestCandidateAncillaryResources() {
+	// Add a nonprogram resource before the mapping's existing program bindings.
 	fixture := candidateFixture(suite.T())
 	data := []byte(`{"code":"value"}`)
 	ancillary := fixtureResource("lookup.json", "metadata", "application/json", data)
 	mapping := &fixture.artifacts[3]
 	mapping.Resources = append([]artifact.Resource{ancillary}, mapping.Resources...)
+
+	// Persist the enriched release and connect a bounded production store to its visible state.
 	_, err := loadValidatedFixture(suite.T(), suite.Context, suite.Database, fixture)
 	suite.Require().NoError(err)
 	suite.Require().NoError(prepopulateReadModelState(suite.Context, suite.Database, "8.0.0", map[string]int64{"8.0.0": 1}))
 	pool, err := pgxpool.New(suite.Context, suite.DatabaseURL)
 	suite.Require().NoError(err)
 	suite.T().Cleanup(pool.Close)
-	store, err := storage.NewStore(pool, storage.Timeouts{Acquire: time.Second, Query: time.Second, Statement: time.Second, Lock: time.Second, IdleInTransaction: time.Second})
+	store, err := storage.NewStore(pool, storage.Timeouts{
+		Acquire:           time.Second,
+		Query:             time.Second,
+		Statement:         time.Second,
+		Lock:              time.Second,
+		IdleInTransaction: time.Second,
+	})
 	suite.Require().NoError(err)
 	suite.Require().NoError(store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
+		// Resource lists expose metadata only, including the ancillary resource's name and role.
 		resources, err := snapshot.Resources(ctx, mapping.Revision)
 		if err != nil {
 			return err
@@ -172,6 +244,7 @@ func (suite *readStoreSuite) TestCandidateAncillaryResources() {
 		for _, resource := range resources {
 			suite.Nil(resource.Bytes, "resource lists must remain metadata-only")
 		}
+		// Ancillary metadata must not disturb condition bindings, ordered transformations, or schema dependencies.
 		detail, err := snapshot.SourceMappingByRevision(ctx, fixture.version, mapping.Revision)
 		if err != nil {
 			return err
@@ -184,6 +257,7 @@ func (suite *readStoreSuite) TestCandidateAncillaryResources() {
 			return err
 		}
 		suite.Len(dependencies, 3)
+		// A direct resource read separately returns the exact ancillary bytes and their declared digest.
 		resource, err := snapshot.Resource(ctx, mapping.Revision, ancillary.Name)
 		if err != nil {
 			return err
@@ -194,8 +268,10 @@ func (suite *readStoreSuite) TestCandidateAncillaryResources() {
 	}))
 }
 
-// TestRevisionProjectionReadsVerifyAllSelections verifies revision-scoped reads detect row drift in every activated release selecting the revision.
+// TestRevisionProjectionReadsVerifyAllSelections verifies revision-scoped reads detect row drift in every
+// activated release selecting the revision.
 func (suite *readStoreSuite) TestRevisionProjectionReadsVerifyAllSelections() {
+	// Load three activated releases that reuse the same device revision.
 	fixtures := fixtureCatalog(suite.T())
 	for _, fixture := range fixtures[:3] {
 		_, err := loadValidatedFixture(suite.T(), suite.Context, suite.Database, fixture)
@@ -206,7 +282,13 @@ func (suite *readStoreSuite) TestRevisionProjectionReadsVerifyAllSelections() {
 	pool, err := pgxpool.New(suite.Context, suite.DatabaseURL)
 	suite.Require().NoError(err)
 	suite.T().Cleanup(pool.Close)
-	store, err := storage.NewStore(pool, storage.Timeouts{Acquire: time.Second, Query: time.Second, Statement: time.Second, Lock: time.Second, IdleInTransaction: time.Second})
+	store, err := storage.NewStore(pool, storage.Timeouts{
+		Acquire:           time.Second,
+		Query:             time.Second,
+		Statement:         time.Second,
+		Lock:              time.Second,
+		IdleInTransaction: time.Second,
+	})
 	suite.Require().NoError(err)
 	// An unselected artifact does not affect valid reads. Selecting it introduces
 	// extra resource and dependency rows in exactly one release's projection.
@@ -215,6 +297,7 @@ func (suite *readStoreSuite) TestRevisionProjectionReadsVerifyAllSelections() {
 	suite.Require().NoError(err)
 	_, err = suite.Database.ExecContext(suite.Context, `INSERT INTO schema_registry.artifact_dependencies (artifact_revision, dependency_kind, dependency_artifact_type, dependency_revision) VALUES ('unexpected-r1', 'schema', 'device', 'rev-device-v1')`)
 	suite.Require().NoError(err)
+	// Exercise revision-scoped resource and dependency reads against every release selecting that revision.
 	for _, family := range []model.ProjectionFamily{model.ProjectionResource, model.ProjectionDependency} {
 		read := func(ctx context.Context, snapshot *storage.Snapshot) error {
 			if family == model.ProjectionResource {
@@ -225,6 +308,7 @@ func (suite *readStoreSuite) TestRevisionProjectionReadsVerifyAllSelections() {
 			return err
 		}
 		suite.Require().NoError(store.Read(suite.Context, read))
+		// Introduce an extra selection in one release at a time, require rejection, then restore valid reads.
 		for _, version := range []string{"1.0.0", "1.1.0", "2.0.0"} {
 			_, err := suite.Database.ExecContext(suite.Context, `INSERT INTO schema_registry.release_artifacts (schema_version, kind, artifact_type, artifact_revision) VALUES ($1, 'schema', 'unexpected', 'unexpected-r1')`, version)
 			suite.Require().NoError(err)
@@ -238,9 +322,11 @@ func (suite *readStoreSuite) TestRevisionProjectionReadsVerifyAllSelections() {
 
 // requireMappingProjectionFailure introduces a controlled projection defect and requires the production read boundary to reject it.
 func (suite *readStoreSuite) requireMappingProjectionFailure(statement string) {
+	// Load a complete mapping, then introduce the caller's defect through the administrative handle.
 	store := suite.candidateStore()
 	_, err := suite.Database.ExecContext(suite.Context, statement)
 	suite.Require().NoError(err)
+	// Require the public read boundary to reject the whole mapping rather than returning partial details.
 	err = store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
 		_, mappingErr := snapshot.SourceMappingByRevision(ctx, "8.0.0", "candidate-mapping-0-r1")
 		return mappingErr
@@ -250,36 +336,43 @@ func (suite *readStoreSuite) requireMappingProjectionFailure(statement string) {
 
 // TestMissingMappingConditionProjection verifies a missing declared condition binding fails projection integrity checks.
 func (suite *readStoreSuite) TestMissingMappingConditionProjection() {
+	// Remove a declared condition's projected binding; the helper loads the fixture and checks read rejection.
 	suite.requireMappingProjectionFailure(`UPDATE schema_registry.source_mapping_details SET condition_program_name = NULL, condition_program_digest = NULL WHERE mapping_revision = 'candidate-mapping-0-r1'`)
 }
 
 // TestExtraMappingTransformationProjection verifies a projected transformation absent from the descriptor invalidates the complete mapping.
 func (suite *readStoreSuite) TestExtraMappingTransformationProjection() {
+	// Copy a valid transformation into an undeclared ordinal and require the complete mapping read to fail.
 	suite.requireMappingProjectionFailure(`INSERT INTO schema_registry.source_mapping_transformations SELECT schema_version,mapping_revision,3,target_artifact_type,target_revision,cardinality,program_name,program_digest FROM schema_registry.source_mapping_transformations WHERE mapping_revision = 'candidate-mapping-0-r1' AND ordinal = 0`)
 }
 
 // TestMissingMappingTransformationProjection verifies a dropped declared transformation cannot produce a truncated successful mapping.
 func (suite *readStoreSuite) TestMissingMappingTransformationProjection() {
+	// Delete a declared transformation and verify the helper rejects the resulting truncated projection.
 	suite.requireMappingProjectionFailure(`DELETE FROM schema_registry.source_mapping_transformations WHERE mapping_revision = 'candidate-mapping-0-r1' AND ordinal = 2`)
 }
 
 // TestReorderedMappingTransformationProjection verifies ordinal changes fail even when transformation values otherwise remain valid.
 func (suite *readStoreSuite) TestReorderedMappingTransformationProjection() {
+	// Shift all ordinals without changing transformation content; descriptor order must still govern acceptance.
 	suite.requireMappingProjectionFailure(`UPDATE schema_registry.source_mapping_transformations SET ordinal = ordinal + 10 WHERE mapping_revision = 'candidate-mapping-0-r1'`)
 }
 
 // TestMappingDescriptorDigestMismatch verifies altered authoritative descriptor bytes invalidate otherwise readable mapping projections.
 func (suite *readStoreSuite) TestMappingDescriptorDigestMismatch() {
+	// Alter one payload byte without changing its declared integrity metadata, then require read rejection.
 	suite.requireMappingProjectionFailure(`UPDATE schema_registry.artifacts SET payload_bytes = set_byte(payload_bytes, 0, 32) WHERE artifact_revision = 'candidate-mapping-0-r1'`)
 }
 
 // TestMappingDescriptorSizeMismatch verifies a descriptor's manifest-bound size remains authoritative.
 func (suite *readStoreSuite) TestMappingDescriptorSizeMismatch() {
+	// Keep the row's byte count consistent while violating the manifest's authoritative descriptor size and digest.
 	suite.requireMappingProjectionFailure(`UPDATE schema_registry.artifacts SET payload_bytes = payload_bytes || decode('20','hex'), payload_size = payload_size + 1 WHERE artifact_revision = 'candidate-mapping-0-r1'`)
 }
 
 // TestDirectVerificationUsesIndependentSnapshots verifies overlapping reads observe their own authoritative rows during external corruption.
 func (suite *readStoreSuite) TestDirectVerificationUsesIndependentSnapshots() {
+	// Prepare a bounded read and channels that hold its established snapshot before release verification.
 	store := suite.candidateStore()
 	ctx, cancel := context.WithTimeout(suite.Context, 5*time.Second)
 	defer cancel()
@@ -287,6 +380,7 @@ func (suite *readStoreSuite) TestDirectVerificationUsesIndependentSnapshots() {
 	resume := make(chan struct{})
 	result := make(chan error, 1)
 	var first model.Release
+	// The first reader waits inside its transaction, retaining the original database snapshot.
 	go func() {
 		result <- store.Read(ctx, func(readCtx context.Context, snapshot *storage.Snapshot) error {
 			close(ready)
@@ -305,6 +399,7 @@ func (suite *readStoreSuite) TestDirectVerificationUsesIndependentSnapshots() {
 	case <-ctx.Done():
 		suite.T().Fatal("first read did not establish its snapshot")
 	}
+	// Corrupt release metadata after the first snapshot exists, then require a new snapshot to detect it.
 	_, err := suite.Database.ExecContext(ctx, `UPDATE schema_registry.releases SET source_commit = $1 WHERE schema_version = $2`, strings.Repeat("b", 40), "8.0.0")
 	suite.Require().NoError(err)
 	err = store.Read(ctx, func(readCtx context.Context, snapshot *storage.Snapshot) error {
@@ -312,6 +407,7 @@ func (suite *readStoreSuite) TestDirectVerificationUsesIndependentSnapshots() {
 		return releaseErr
 	})
 	suite.Require().ErrorIs(err, storage.ErrInconsistentState)
+	// Resume the older snapshot and confirm it still verifies the original, uncorrupted release metadata.
 	close(resume)
 	select {
 	case firstErr := <-result:
@@ -325,15 +421,22 @@ func (suite *readStoreSuite) TestDirectVerificationUsesIndependentSnapshots() {
 
 // TestConcurrentCandidateSnapshots verifies simultaneous bounded read transactions can independently resolve complete candidate selections without failures.
 func (suite *readStoreSuite) TestConcurrentCandidateSnapshots() {
+	// Share one production store across eight independent bounded read transactions.
 	store := suite.candidateStore()
 	var group sync.WaitGroup
 	results := make(chan error, 8)
 	for range 8 {
-		group.Add(1)
-		go func() {
-			defer group.Done()
+		group.Go(func() {
+			// Each snapshot must resolve a candidate page and the same visible current release.
 			results <- store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
-				items, err := snapshot.ReleaseArtifacts(ctx, "8.0.0", model.ArtifactFilter{Kind: "source-mapping", SourceArtifactType: "candidate-source"}, nil, nil, 1)
+				items, err := snapshot.ReleaseArtifacts(
+					ctx,
+					"8.0.0",
+					model.ArtifactFilter{Kind: "source-mapping", SourceArtifactType: "candidate-source"},
+					nil,
+					nil,
+					1,
+				)
 				if err != nil {
 					return err
 				}
@@ -342,8 +445,9 @@ func (suite *readStoreSuite) TestConcurrentCandidateSnapshots() {
 				}
 				return nil
 			})
-		}()
+		})
 	}
+	// Join all workers before making assertions so a failure cannot interrupt sibling cleanup.
 	group.Wait()
 	close(results)
 	for err := range results {
@@ -353,6 +457,7 @@ func (suite *readStoreSuite) TestConcurrentCandidateSnapshots() {
 
 // TestReleasesRejectsMissingInitialActivationSequence verifies an activation chain starting above sequence one is inconsistent.
 func (suite *readStoreSuite) TestReleasesRejectsMissingInitialActivationSequence() {
+	// Make the only visible release start at sequence two, leaving the initial activation absent.
 	t := suite.T()
 	ctx := suite.Context
 	fixture := fixtureCatalog(t)[0]
@@ -360,10 +465,17 @@ func (suite *readStoreSuite) TestReleasesRejectsMissingInitialActivationSequence
 	require.NoError(t, err)
 	require.NoError(t, prepopulateReadModelState(ctx, suite.Database, "1.0.0", map[string]int64{"1.0.0": 2}))
 
+	// Ask a fresh production store for one release; chain validation must reject the missing initial sequence.
 	pool, err := pgxpool.New(ctx, suite.DatabaseURL)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	store, err := storage.NewStore(pool, storage.Timeouts{Acquire: time.Second, Query: time.Second, Statement: time.Second, Lock: time.Second, IdleInTransaction: time.Second})
+	store, err := storage.NewStore(pool, storage.Timeouts{
+		Acquire:           time.Second,
+		Query:             time.Second,
+		Statement:         time.Second,
+		Lock:              time.Second,
+		IdleInTransaction: time.Second,
+	})
 	require.NoError(t, err)
 	err = store.Read(ctx, func(readCtx context.Context, snapshot *storage.Snapshot) error {
 		_, releasesErr := snapshot.Releases(readCtx, nil, 1)
@@ -374,6 +486,7 @@ func (suite *readStoreSuite) TestReleasesRejectsMissingInitialActivationSequence
 
 // TestReleasesRejectsMissingActivationSequence verifies gaps between activated releases invalidate release listing.
 func (suite *readStoreSuite) TestReleasesRejectsMissingActivationSequence() {
+	// Persist connected release fixtures but leave a gap between their supplied activation sequences.
 	t := suite.T()
 	ctx := suite.Context
 	fixtures := fixtureCatalog(t)
@@ -387,10 +500,17 @@ func (suite *readStoreSuite) TestReleasesRejectsMissingActivationSequence() {
 		"2.0.0": 4,
 	}))
 
+	// Even a one-item page must validate the complete activation sequence before returning results.
 	pool, err := pgxpool.New(ctx, suite.DatabaseURL)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	store, err := storage.NewStore(pool, storage.Timeouts{Acquire: time.Second, Query: time.Second, Statement: time.Second, Lock: time.Second, IdleInTransaction: time.Second})
+	store, err := storage.NewStore(pool, storage.Timeouts{
+		Acquire:           time.Second,
+		Query:             time.Second,
+		Statement:         time.Second,
+		Lock:              time.Second,
+		IdleInTransaction: time.Second,
+	})
 	require.NoError(t, err)
 	err = store.Read(ctx, func(readCtx context.Context, snapshot *storage.Snapshot) error {
 		_, releasesErr := snapshot.Releases(readCtx, nil, 1)
@@ -399,8 +519,10 @@ func (suite *readStoreSuite) TestReleasesRejectsMissingActivationSequence() {
 	require.ErrorIs(t, err, storage.ErrInconsistentState)
 }
 
-// TestReleasesRejectsCorruptionOutsideReturnedPage verifies chain validation covers the snapshot ceiling's full history, not only rows returned by pagination.
+// TestReleasesRejectsCorruptionOutsideReturnedPage verifies chain validation covers the snapshot ceiling's full
+// history, not only rows returned by pagination.
 func (suite *readStoreSuite) TestReleasesRejectsCorruptionOutsideReturnedPage() {
+	// Load a complete, contiguous three-release activation history.
 	t := suite.T()
 	ctx := suite.Context
 	fixtures := fixtureCatalog(t)
@@ -413,6 +535,7 @@ func (suite *readStoreSuite) TestReleasesRejectsCorruptionOutsideReturnedPage() 
 		"1.1.0": 2,
 		"2.0.0": 3,
 	}))
+	// Break the middle release's predecessor digest while leaving the newest page item untouched.
 	_, err := suite.Database.ExecContext(ctx, `
 UPDATE schema_registry.releases
 SET previous_manifest_digest = 'sha-256:0000000000000000000000000000000000000000000000000000000000000000'
@@ -422,7 +545,13 @@ WHERE schema_version = '1.1.0'`)
 	pool, err := pgxpool.New(ctx, suite.DatabaseURL)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	store, err := storage.NewStore(pool, storage.Timeouts{Acquire: time.Second, Query: time.Second, Statement: time.Second, Lock: time.Second, IdleInTransaction: time.Second})
+	store, err := storage.NewStore(pool, storage.Timeouts{
+		Acquire:           time.Second,
+		Query:             time.Second,
+		Statement:         time.Second,
+		Lock:              time.Second,
+		IdleInTransaction: time.Second,
+	})
 	require.NoError(t, err)
 	err = store.Read(ctx, func(readCtx context.Context, snapshot *storage.Snapshot) error {
 		// Only the newest item belongs to this page. The corrupt middle release
@@ -434,8 +563,10 @@ WHERE schema_version = '1.1.0'`)
 	require.ErrorIs(t, err, storage.ErrInconsistentState)
 }
 
-// TestIsAncestorRejectsPredecessorMismatch verifies endpoint predecessor evidence must agree with the authoritative release before ancestry is accepted.
+// TestIsAncestorRejectsPredecessorMismatch verifies endpoint predecessor evidence must agree with the authoritative
+// release before ancestry is accepted.
 func (suite *readStoreSuite) TestIsAncestorRejectsPredecessorMismatch() {
+	// Establish a valid connected history before changing only its indexed predecessor evidence.
 	t := suite.T()
 	ctx := suite.Context
 	for _, fixture := range fixtureCatalog(t)[:3] {
@@ -447,6 +578,7 @@ func (suite *readStoreSuite) TestIsAncestorRejectsPredecessorMismatch() {
 		"1.1.0": 2,
 		"2.0.0": 3,
 	}))
+	// The indexed digest now disagrees with the authoritative release's predecessor digest.
 	_, err := suite.Database.ExecContext(ctx, `
 UPDATE schema_registry.release_lineage
 SET predecessor_manifest_digest = 'sha-256:0000000000000000000000000000000000000000000000000000000000000000'
@@ -456,17 +588,26 @@ WHERE schema_version = '2.0.0'`)
 	pool, err := pgxpool.New(ctx, suite.DatabaseURL)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	store, err := storage.NewStore(pool, storage.Timeouts{Acquire: time.Second, Query: time.Second, Statement: time.Second, Lock: time.Second, IdleInTransaction: time.Second})
+	store, err := storage.NewStore(pool, storage.Timeouts{
+		Acquire:           time.Second,
+		Query:             time.Second,
+		Statement:         time.Second,
+		Lock:              time.Second,
+		IdleInTransaction: time.Second,
+	})
 	require.NoError(t, err)
 	err = store.Read(ctx, func(readCtx context.Context, snapshot *storage.Snapshot) error {
+		// Reject inconsistent endpoint evidence instead of accepting an otherwise plausible ancestry relation.
 		_, ancestryErr := snapshot.IsAncestor(readCtx, "1.0.0", "2.0.0")
 		return ancestryErr
 	})
 	require.ErrorIs(t, err, storage.ErrInconsistentState)
 }
 
-// TestIsAncestorRejectsMissingLineageEvidence verifies absent indexed endpoint lineage returns inconsistent state rather than an unproven ancestry result.
+// TestIsAncestorRejectsMissingLineageEvidence verifies absent indexed endpoint lineage returns inconsistent state
+// rather than an unproven ancestry result.
 func (suite *readStoreSuite) TestIsAncestorRejectsMissingLineageEvidence() {
+	// Build a visible three-release history with complete lineage evidence initially present.
 	t := suite.T()
 	ctx := suite.Context
 	for _, fixture := range fixtureCatalog(t)[:3] {
@@ -478,23 +619,33 @@ func (suite *readStoreSuite) TestIsAncestorRejectsMissingLineageEvidence() {
 		"1.1.0": 2,
 		"2.0.0": 3,
 	}))
+	// Remove the descendant endpoint's index row without changing its stored release.
 	_, err := suite.Database.ExecContext(ctx, `DELETE FROM schema_registry.release_lineage WHERE schema_version = '2.0.0'`)
 	require.NoError(t, err)
 
 	pool, err := pgxpool.New(ctx, suite.DatabaseURL)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	store, err := storage.NewStore(pool, storage.Timeouts{Acquire: time.Second, Query: time.Second, Statement: time.Second, Lock: time.Second, IdleInTransaction: time.Second})
+	store, err := storage.NewStore(pool, storage.Timeouts{
+		Acquire:           time.Second,
+		Query:             time.Second,
+		Statement:         time.Second,
+		Lock:              time.Second,
+		IdleInTransaction: time.Second,
+	})
 	require.NoError(t, err)
 	err = store.Read(ctx, func(readCtx context.Context, snapshot *storage.Snapshot) error {
 		_, ancestryErr := snapshot.IsAncestor(readCtx, "1.0.0", "2.0.0")
 		return ancestryErr
 	})
+	// Missing lineage is inconsistent state, not evidence that the releases are unrelated.
 	require.ErrorIs(t, err, storage.ErrInconsistentState)
 }
 
-// TestIsAncestorRejectsDisconnectedBranchWithAscendingActivationSequence verifies valid disconnected lineage returns false despite increasing activation numbers.
+// TestIsAncestorRejectsDisconnectedBranchWithAscendingActivationSequence verifies valid disconnected lineage returns
+// false despite increasing activation numbers.
 func (suite *readStoreSuite) TestIsAncestorRejectsDisconnectedBranchWithAscendingActivationSequence() {
+	// Begin with activated releases whose sequence numbers increase across a connected history.
 	t := suite.T()
 	ctx := suite.Context
 	for _, fixture := range fixtureCatalog(t)[:3] {
@@ -506,6 +657,7 @@ func (suite *readStoreSuite) TestIsAncestorRejectsDisconnectedBranchWithAscendin
 		"1.1.0": 2,
 		"2.0.0": 3,
 	}))
+	// Move the latest release to a separate root in both release metadata and the lineage index.
 	_, err := suite.Database.ExecContext(ctx, `
 UPDATE schema_registry.releases
 SET previous_schema_version = NULL, previous_manifest_digest = NULL
@@ -521,9 +673,16 @@ WHERE schema_version = '2.0.0'`)
 	pool, err := pgxpool.New(ctx, suite.DatabaseURL)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	store, err := storage.NewStore(pool, storage.Timeouts{Acquire: time.Second, Query: time.Second, Statement: time.Second, Lock: time.Second, IdleInTransaction: time.Second})
+	store, err := storage.NewStore(pool, storage.Timeouts{
+		Acquire:           time.Second,
+		Query:             time.Second,
+		Statement:         time.Second,
+		Lock:              time.Second,
+		IdleInTransaction: time.Second,
+	})
 	require.NoError(t, err)
 	err = store.Read(ctx, func(readCtx context.Context, snapshot *storage.Snapshot) error {
+		// Increasing activation numbers alone cannot establish ancestry between disconnected chains.
 		isAncestor, ancestryErr := snapshot.IsAncestor(readCtx, "1.0.0", "2.0.0")
 		require.NoError(t, ancestryErr)
 		require.False(t, isAncestor)
@@ -532,8 +691,10 @@ WHERE schema_version = '2.0.0'`)
 	require.NoError(t, err)
 }
 
-// TestReadStoreVisibilityAndSnapshots verifies activated-only visibility, immutable paging ceilings, revision reuse, authoritative changes, corruption detection, and connection release.
+// TestReadStoreVisibilityAndSnapshots verifies activated-only visibility, immutable paging ceilings, revision reuse,
+// authoritative changes, corruption detection, and connection release.
 func (suite *readStoreSuite) TestReadStoreVisibilityAndSnapshots() {
+	// Store activated-history candidates and an inactive release without making any release visible yet.
 	t := suite.T()
 	ctx := suite.Context
 	database := suite.Database
@@ -548,13 +709,19 @@ func (suite *readStoreSuite) TestReadStoreVisibilityAndSnapshots() {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	store, err := storage.NewStore(pool, storage.Timeouts{
-		Acquire: time.Second, Query: time.Second, Statement: time.Second, Lock: time.Second, IdleInTransaction: time.Second,
+		Acquire:           time.Second,
+		Query:             time.Second,
+		Statement:         time.Second,
+		Lock:              time.Second,
+		IdleInTransaction: time.Second,
 	})
 	require.NoError(t, err)
 
+	// Stored rows alone must not open a successful read boundary without current release state.
 	err = store.Read(ctx, func(context.Context, *storage.Snapshot) error { return nil })
 	require.ErrorIs(t, err, storage.ErrNoActiveRelease)
 
+	// Select an older current release while retaining a higher activation sequence as the paging ceiling.
 	require.NoError(t, prepopulateReadModelState(ctx, database, "1.1.0", map[string]int64{
 		"1.0.0": 1,
 		"1.1.0": 2,
@@ -562,6 +729,7 @@ func (suite *readStoreSuite) TestReadStoreVisibilityAndSnapshots() {
 	}))
 
 	err = store.Read(ctx, func(readCtx context.Context, snapshot *storage.Snapshot) error {
+		// Current discovery and the snapshot ceiling reflect distinct externally supplied visibility inputs.
 		require.Equal(t, "1.1.0", snapshot.Current.SchemaVersion)
 		require.EqualValues(t, 3, snapshot.Current.SnapshotSequence)
 		current, currentErr := snapshot.CurrentRelease(readCtx)
@@ -575,6 +743,7 @@ func (suite *readStoreSuite) TestReadStoreVisibilityAndSnapshots() {
 		}
 		_, inactiveReleaseErr := snapshot.Release(readCtx, "2.1.0")
 		require.ErrorIs(t, inactiveReleaseErr, storage.ErrNotFound)
+		// Page through activated releases using the same fixed ceiling and an exclusive sequence boundary.
 		firstPage, pageErr := snapshot.ReleasesAt(readCtx, nil, snapshot.Current.SnapshotSequence, 2)
 		require.NoError(t, pageErr)
 		require.Len(t, firstPage, 2)
@@ -584,12 +753,14 @@ func (suite *readStoreSuite) TestReadStoreVisibilityAndSnapshots() {
 		require.NoError(t, pageErr)
 		require.Len(t, secondPage, 1)
 		require.Equal(t, "1.0.0", secondPage[0].SchemaVersion)
+		// Release-scoped and revision-scoped reads must resolve the same reused artifact.
 		selected, artifactErr := snapshot.ReleaseArtifact(readCtx, "1.1.0", "schema", "device")
 		require.NoError(t, artifactErr)
 		require.Equal(t, "rev-device-v1", selected.Revision)
 		visible, artifactErr := snapshot.Artifact(readCtx, "rev-device-v1")
 		require.NoError(t, artifactErr)
 		require.Equal(t, selected, visible)
+		// Inactive selections remain hidden through artifact, resource, URI, and storage catalog access paths.
 		inactive, artifactErr := snapshot.Artifact(readCtx, "rev-inactive-v1")
 		require.ErrorIs(t, artifactErr, storage.ErrNotFound)
 		require.Empty(t, inactive)
@@ -601,6 +772,7 @@ func (suite *readStoreSuite) TestReadStoreVisibilityAndSnapshots() {
 		inactiveStores, storesErr := snapshot.StorageEntries(readCtx, "2.1.0", "inactive")
 		require.ErrorIs(t, storesErr, storage.ErrNotFound)
 		require.Empty(t, inactiveStores)
+		// History includes each activated selection, while a nonexistent mapping remains not found.
 		history, historyErr := snapshot.ArtifactHistory(readCtx, "schema", "device", nil, snapshot.Current.SnapshotSequence, 10)
 		require.NoError(t, historyErr)
 		require.Len(t, history, 3)
@@ -636,6 +808,7 @@ func (suite *readStoreSuite) TestReadStoreVisibilityAndSnapshots() {
 	})
 	require.ErrorIs(t, err, storage.ErrInconsistentState)
 
+	// Corrupt historical authoritative manifest bytes and require release listing to continue rejecting inconsistent state.
 	_, err = database.ExecContext(ctx, `SET session_replication_role = replica`)
 	require.NoError(t, err)
 	_, err = database.ExecContext(ctx, `UPDATE schema_registry.releases SET manifest_bytes = '{}'::bytea WHERE schema_version = '1.0.0'`)
@@ -648,6 +821,7 @@ func (suite *readStoreSuite) TestReadStoreVisibilityAndSnapshots() {
 	})
 	require.ErrorIs(t, err, storage.ErrInconsistentState)
 
+	// Alter reused artifact bytes without updating their digest; selected artifact reads must fail integrity verification.
 	_, err = database.ExecContext(ctx, `SET session_replication_role = replica`)
 	require.NoError(t, err)
 	_, err = database.ExecContext(ctx, `UPDATE schema_registry.artifacts SET payload_bytes = 'fals'::bytea WHERE artifact_revision = 'rev-device-v1'`)
@@ -660,6 +834,7 @@ func (suite *readStoreSuite) TestReadStoreVisibilityAndSnapshots() {
 	})
 	require.ErrorIs(t, err, storage.ErrInconsistentState)
 
+	// Change the storage projection independently of the manifest and reject its catalog read.
 	_, err = database.ExecContext(ctx, `SET session_replication_role = replica`)
 	require.NoError(t, err)
 	_, err = database.ExecContext(ctx, `UPDATE schema_registry.storage_catalog_entries SET store = 'telemetry-store' WHERE schema_version = '1.1.0' AND artifact_type = 'device'`)
@@ -680,8 +855,10 @@ func (suite *readStoreSuite) TestReadStoreVisibilityAndSnapshots() {
 	require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == 0 }, time.Second, 10*time.Millisecond)
 }
 
-// TestArtifactHistoryRejectsCorruptHistoricalProjection verifies historical artifact selections receive integrity checks even when the current release remains valid.
+// TestArtifactHistoryRejectsCorruptHistoricalProjection verifies historical artifact selections receive integrity
+// checks even when the current release remains valid.
 func (suite *readStoreSuite) TestArtifactHistoryRejectsCorruptHistoricalProjection() {
+	// Load three visible releases so device history spans both current and historical selections.
 	t := suite.T()
 	ctx := suite.Context
 	for _, fixture := range fixtureCatalog(t)[:3] {
@@ -694,6 +871,7 @@ func (suite *readStoreSuite) TestArtifactHistoryRejectsCorruptHistoricalProjecti
 		"2.0.0": 3,
 	}))
 
+	// Bypass constraints to point a historical device selection at a different artifact's revision.
 	_, err := suite.Database.ExecContext(ctx, `SET session_replication_role = replica`)
 	require.NoError(t, err)
 	_, err = suite.Database.ExecContext(ctx, `
@@ -712,6 +890,7 @@ WHERE schema_version = '1.0.0' AND kind = 'schema' AND artifact_type = 'device'`
 	})
 	require.NoError(t, err)
 	err = store.Read(ctx, func(readCtx context.Context, snapshot *storage.Snapshot) error {
+		// The intact current release must not hide a historical selection that contradicts its manifest.
 		_, historyErr := snapshot.ArtifactHistory(readCtx, "schema", "device", nil, snapshot.Current.SnapshotSequence, 10)
 		return historyErr
 	})

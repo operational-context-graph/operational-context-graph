@@ -1,24 +1,3 @@
-/*
-PostgreSQL request-snapshot contract
-
-The shared readStoreSuite owns PostgreSQL through Testcontainers and testify lifecycle hooks.
-Goose applies fresh migrations before each database-backed test.
-Suite methods stay serial because they share migrated tables.
-Fixtures represent externally supplied read-model state, not release transitions.
-
-The candidate fixture includes optional conditions, shared resources, repeated targets, and mixed transformation targets.
-Sixteen GET and HEAD requests overlap after PostgreSQL establishes their snapshots.
-Each request uses its own snapshot across discovery, candidate queries, direct packages, or nested package pages.
-Each response MUST match its corresponding sequential baseline.
-Each request MUST issue one current-pointer query inside one read-only repeatable-read transaction.
-The statement trace MUST end with a committed transaction.
-The pool MUST retain no acquired connections after all callers finish.
-
-registryRows compares all registry tables, including exact bytes, visibility, lineage, and PostgreSQL row versions.
-The test never changes release state while requests run.
-Activation success, conflicts, rollback, and publication atomicity remain outside this reader-only contract.
-*/
-
 package postgres_test
 
 import (
@@ -78,12 +57,14 @@ type observedReadBoundary struct{ release.Reader }
 
 // Read counts boundary entries and pauses after the production reader establishes a snapshot to overlap independent requests deterministically.
 func (r observedReadBoundary) Read(ctx context.Context, fn func(context.Context, release.Snapshot) error) error {
+	// Count request-boundary entry separately from the driver's transaction statement trace.
 	trace := ctx.Value(readTraceKey{}).(*requestReadTrace)
 	trace.mu.Lock()
 	trace.reads++
 	trace.mu.Unlock()
 	return r.Reader.Read(ctx, func(ctx context.Context, snapshot release.Snapshot) error {
 		if trace.entered != nil {
+			// Signal only after snapshot creation, then hold the callback until every caller reaches this point.
 			select {
 			case trace.entered <- struct{}{}:
 			case <-ctx.Done():
@@ -99,11 +80,12 @@ func (r observedReadBoundary) Read(ctx context.Context, fn func(context.Context,
 	})
 }
 
-// TestConcurrentRequestsUseReadOnlySnapshots overlaps sixteen requests against complete, pre-populated PostgreSQL candidate fixtures.
-// It covers current discovery, candidate filters, direct packages, and both nested package pages.
+// TestConcurrentRequestsUseReadOnlySnapshots overlaps a number of requests against complete, pre-populated PostgreSQL
+// candidate fixtures. It covers current discovery, candidate filters, direct packages, and both nested package pages.
 // Every request must use one read-only repeatable-read transaction and read the current pointer once.
 // Full responses match sequential baselines, and all registry rows retain their values and row versions.
 func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
+	// Load complete candidate state and capture every table's values and row versions before issuing requests.
 	t := suite.T()
 	fixture := candidateFixture(t)
 	value, err := loadValidatedFixture(t, suite.Context, suite.Database, fixture)
@@ -111,6 +93,7 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 	require.NoError(t, prepopulateReadModelState(suite.Context, suite.Database, fixture.version, map[string]int64{fixture.version: 1}))
 	before := suite.registryRows()
 
+	// Give all callers pool capacity and attach request-scoped driver tracing to the production store.
 	config, err := pgxpool.ParseConfig(suite.DatabaseURL)
 	require.NoError(t, err)
 	config.MaxConns = 20
@@ -118,7 +101,13 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 	pool, err := pgxpool.NewWithConfig(suite.Context, config)
 	require.NoError(t, err)
 	defer pool.Close()
-	store, err := storage.NewStore(pool, storage.Timeouts{Acquire: 15 * time.Second, Query: 15 * time.Second, Statement: 15 * time.Second, Lock: 15 * time.Second, IdleInTransaction: 15 * time.Second})
+	store, err := storage.NewStore(pool, storage.Timeouts{
+		Acquire:           15 * time.Second,
+		Query:             15 * time.Second,
+		Statement:         15 * time.Second,
+		Lock:              15 * time.Second,
+		IdleInTransaction: 15 * time.Second,
+	})
 	require.NoError(t, err)
 	reader := observedReadBoundary{release.NewPostgresReader(store)}
 	server := httpapi.NewWithServices(introspection.Config{
@@ -132,6 +121,7 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 		Admission: introspection.AdmissionConfig{MaxInFlight: 20},
 	}, nil, release.New(reader), usecase.New(reader))
 	handler := server.Handler()
+	// Carry each request's trace and optional barrier through the real handler's context.
 	request := func(ctx context.Context, method, path string, trace *requestReadTrace) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		req := httptest.NewRequest(method, path, nil).WithContext(context.WithValue(ctx, readTraceKey{}, trace))
@@ -139,6 +129,7 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 		return response
 	}
 
+	// Cover discovery, filtered candidates, direct packages, and both nested package pages.
 	const base = "/v1/releases/8.0.0"
 	const packages = base + "/schemas/candidate-source/source-mappings/packages?limit=1"
 	paths := []string{
@@ -150,6 +141,7 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 		base + "/source-mappings/candidate-mapping-1/package",
 		packages,
 	}
+	// Resolve the first package page sequentially to obtain its cursor and verify its richer mapping content.
 	first := request(suite.Context, http.MethodGet, packages, &requestReadTrace{})
 	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
 	var page v1.Page[v1.SourceMappingPackage]
@@ -164,6 +156,7 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 	require.Len(t, page.Items[0].Programs, 2)
 	paths = append(paths, packages+"&cursor="+url.QueryEscape(*page.NextCursor))
 
+	// Record complete sequential baselines without a barrier for comparison with concurrent responses.
 	expected := make(map[string]*httptest.ResponseRecorder, len(paths))
 	for _, path := range paths {
 		expected[path] = request(suite.Context, http.MethodGet, path, &requestReadTrace{})
@@ -175,6 +168,7 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 			require.Equal(t, fixture.version, expected[path].Header().Get("Selected-Schema-Version"))
 		}
 	}
+	// Verify baseline discovery integrity and the second package page before using them as reference responses.
 	var registry v1.Registry
 	require.NoError(t, json.Unmarshal(expected["/v1/registry"].Body.Bytes(), &registry))
 	require.Equal(t, fixture.version, registry.SchemaVersion)
@@ -199,6 +193,7 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 	}
 	results := make(chan result, callers)
 	var group sync.WaitGroup
+	// Start one GET and one HEAD request for each path, each with its own trace and snapshot.
 	for index := range callers {
 		path, method := paths[index%len(paths)], http.MethodGet
 		if index >= len(paths) {
@@ -209,6 +204,7 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 			results <- result{path: path, method: method, response: request(ctx, method, path, trace), trace: trace}
 		})
 	}
+	// Wait until all snapshots overlap before releasing the callbacks together.
 	for range callers {
 		select {
 		case <-entered:
@@ -230,6 +226,7 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 		} else {
 			require.Equal(t, expected[result.path].Body.Bytes(), result.response.Body.Bytes(), result.path)
 		}
+		// Require one read boundary, one read-only repeatable-read transaction, and one current-pointer lookup per request.
 		require.Equal(t, 1, result.trace.reads, result.path)
 		queries := result.trace.queries
 		require.NotEmpty(t, queries)
@@ -244,6 +241,7 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 		}
 		require.Equal(t, 1, pointerReads, result.path)
 	}
+	// Neither concurrent execution nor response assembly may leak connections or modify any registry row.
 	require.Zero(t, pool.Stat().AcquiredConns())
 	require.Equal(t, before, suite.registryRows(), "requests must not change any registry row")
 }
@@ -253,6 +251,7 @@ func (suite *readStoreSuite) TestConcurrentRequestsUseReadOnlySnapshots() {
 func (suite *readStoreSuite) registryRows() map[string]string {
 	t := suite.T()
 	t.Helper()
+	// Discover every registry table so new tables automatically participate in mutation detection.
 	rows, err := suite.Database.QueryContext(suite.Context, `SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'schema_registry' ORDER BY tablename`)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
@@ -265,6 +264,7 @@ func (suite *readStoreSuite) registryRows() map[string]string {
 	require.NoError(t, rows.Err())
 	require.NoError(t, rows.Close())
 	require.NotEmpty(t, tables)
+	// Serialize stable row values alongside transaction row versions to detect even otherwise invisible updates.
 	result := make(map[string]string, len(tables))
 	for _, table := range tables {
 		var value string

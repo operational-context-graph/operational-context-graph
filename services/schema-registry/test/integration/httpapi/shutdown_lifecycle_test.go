@@ -48,6 +48,7 @@ func (r observingReader) Read(ctx context.Context, fn func(context.Context, rele
 // TestShutdownCancelsBlockedPoolAcquisition verifies shutdown cancels an in-flight request waiting for an exhausted PostgreSQL pool.
 // Driver cancellation evidence confirms request-context propagation, bounded shutdown, connection release, and unchanged empty registry state.
 func TestShutdownCancelsBlockedPoolAcquisition(t *testing.T) {
+	// Provision a disposable database and skip if the container cannot start.
 	ctx := context.Background()
 	container, err := tcpostgres.Run(ctx, "postgres:18",
 		tcpostgres.WithDatabase("schema_registry"),
@@ -60,6 +61,7 @@ func TestShutdownCancelsBlockedPoolAcquisition(t *testing.T) {
 	}
 	t.Cleanup(func() { require.NoError(t, container.Terminate(ctx)) })
 
+	// Migrate through an independent handle that remains available after server shutdown.
 	databaseURL, err := container.ConnectionString(ctx, "sslmode=disable")
 	require.NoError(t, err)
 	migrationDatabase, err := sql.Open("pgx", databaseURL)
@@ -68,6 +70,7 @@ func TestShutdownCancelsBlockedPoolAcquisition(t *testing.T) {
 	require.NoError(t, goose.SetDialect("postgres"))
 	require.NoError(t, goose.UpContext(ctx, migrationDatabase, filepath.Join("..", "..", "..", "migrations")))
 
+	// Restrict the production pool to one connection so holding it blocks request acquisition.
 	poolConfig, err := pgxpool.ParseConfig(databaseURL)
 	require.NoError(t, err)
 	poolConfig.MaxConns = 1
@@ -79,9 +82,11 @@ func TestShutdownCancelsBlockedPoolAcquisition(t *testing.T) {
 		Lock: time.Second, IdleInTransaction: time.Second,
 	})
 	require.NoError(t, err)
+	// Observe entry into the real reader without replacing its acquisition or transaction behavior.
 	reader := observingReader{reader: release.NewPostgresReader(store), started: make(chan struct{})}
 	server := httpapi.NewWithServices(apiConfig(), checker, release.New(reader), artifact.New(reader))
 
+	// Exhaust the pool, record cancellation evidence, and start the server on an ephemeral port.
 	held, err := database.Acquire(ctx)
 	require.NoError(t, err)
 	canceledAcquireCount := database.Stat().CanceledAcquireCount()
@@ -91,6 +96,7 @@ func TestShutdownCancelsBlockedPoolAcquisition(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- server.RunListener(shutdownCtx, listener) }()
 
+	// Start a request that cannot acquire a connection while the test holds the pool's only slot.
 	client := &http.Client{Timeout: time.Second}
 	requestDone := make(chan struct{})
 	go func() {
@@ -101,21 +107,25 @@ func TestShutdownCancelsBlockedPoolAcquisition(t *testing.T) {
 			_ = response.Body.Close()
 		}
 	}()
+	// Wait for reader entry before triggering shutdown, avoiding a request-start race.
 	select {
 	case <-reader.started:
 	case <-time.After(time.Second):
 		t.Fatal("registry request did not reach the PostgreSQL read boundary")
 	}
 
+	// Cancel the server lifecycle and require driver evidence that the pending acquisition was canceled.
 	sigterm()
 	assert.Eventually(t, func() bool {
 		return database.Stat().CanceledAcquireCount() > canceledAcquireCount
 	}, time.Second, time.Millisecond, "shutdown must cancel the pending acquire")
+	// Release test-owned capacity and join both workers before checking for connection leaks.
 	held.Release()
 	require.NoError(t, <-done)
 	<-requestDone
 	assert.Zero(t, database.Stat().AcquiredConns(), "shutdown must not leak pool connections")
 
+	// Query through the independent handle to confirm shutdown did not write registry state.
 	var releaseCount int
 	require.NoError(t, migrationDatabase.QueryRowContext(ctx, "SELECT count(*) FROM schema_registry.releases").Scan(&releaseCount))
 	assert.Zero(t, releaseCount, "read shutdown handling must not mutate registry state")

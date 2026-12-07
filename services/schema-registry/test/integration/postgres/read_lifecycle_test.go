@@ -38,8 +38,10 @@ func (tracer *cancelQueryOnce) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
 // TraceQueryEnd completes the tracer contract without altering transaction cleanup evidence.
 func (*cancelQueryOnce) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// TestReadBoundaryFailuresReleaseConnectionsAndRecover verifies begin, timeout-setup, callback, and commit failures preserve causes, release connections, and permit later reads.
+// TestReadBoundaryFailuresReleaseConnectionsAndRecover verifies begin, timeout-setup, callback, and commit failures
+// preserve causes, release connections, and permit later reads.
 func (s *readStoreSuite) TestReadBoundaryFailuresReleaseConnectionsAndRecover() {
+	// Load one visible release so injected boundary failures cannot be confused with empty-registry errors.
 	t := s.T()
 	fixture := registryFixture{
 		version: "1.0.0",
@@ -57,6 +59,7 @@ func (s *readStoreSuite) TestReadBoundaryFailuresReleaseConnectionsAndRecover() 
 		{name: "callback", message: "callback failed"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// Use a fresh pool and one-shot tracer to isolate failure injection from later recovery reads.
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			config, err := pgxpool.ParseConfig(s.DatabaseURL)
@@ -76,6 +79,7 @@ func (s *readStoreSuite) TestReadBoundaryFailuresReleaseConnectionsAndRecover() 
 				IdleInTransaction: time.Second,
 			})
 			require.NoError(t, err)
+			// Trigger either driver cancellation at the selected statement or an explicit callback failure.
 			callbackCause := errors.New("callback failed")
 			callbackCalled := false
 			err = store.Read(ctx, func(context.Context, *storage.Snapshot) error {
@@ -85,6 +89,7 @@ func (s *readStoreSuite) TestReadBoundaryFailuresReleaseConnectionsAndRecover() 
 				}
 				return nil
 			})
+			// Check the boundary-specific message, original cause, and whether execution reached the callback.
 			require.ErrorContains(t, err, test.message)
 			if test.name == "callback" {
 				require.ErrorIs(t, err, callbackCause)
@@ -93,6 +98,7 @@ func (s *readStoreSuite) TestReadBoundaryFailuresReleaseConnectionsAndRecover() 
 				assert.True(t, tracer.used.Load())
 			}
 			assert.Equal(t, test.name == "commit" || test.name == "callback", callbackCalled)
+			// Wait for cleanup, then reuse the same store to prove the failure did not strand pool capacity.
 			require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == 0 }, time.Second, time.Millisecond)
 			require.NoError(t, store.Read(ctx, func(readCtx context.Context, snapshot *storage.Snapshot) error {
 				_, err := snapshot.CurrentRelease(readCtx)
@@ -103,8 +109,10 @@ func (s *readStoreSuite) TestReadBoundaryFailuresReleaseConnectionsAndRecover() 
 	}
 }
 
-// TestBlockedReadTimeoutAndCancellationReleaseConnections verifies lock-blocked queries distinguish server timeout from client cancellation, release capacity, and recover after unlocking.
+// TestBlockedReadTimeoutAndCancellationReleaseConnections verifies lock-blocked queries distinguish server timeout
+// from client cancellation, release capacity, and recover after unlocking.
 func (s *readStoreSuite) TestBlockedReadTimeoutAndCancellationReleaseConnections() {
+	// Prepare a visible artifact that the worker must query after entering its read snapshot.
 	t := s.T()
 	_, err := loadValidatedFixture(t, s.Context, s.Database, registryFixture{
 		version: "1.0.0",
@@ -115,6 +123,7 @@ func (s *readStoreSuite) TestBlockedReadTimeoutAndCancellationReleaseConnections
 	require.NoError(t, prepopulateReadModelState(s.Context, s.Database, "1.0.0", map[string]int64{"1.0.0": 1}))
 	for _, mode := range []string{"statement timeout", "client cancellation"} {
 		t.Run(mode, func(t *testing.T) {
+			// Tag connections so the cancellation case can wait for an actual PostgreSQL lock wait.
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			config, err := pgxpool.ParseConfig(s.DatabaseURL)
@@ -123,6 +132,7 @@ func (s *readStoreSuite) TestBlockedReadTimeoutAndCancellationReleaseConnections
 			pool, err := pgxpool.NewWithConfig(ctx, config)
 			require.NoError(t, err)
 			defer pool.Close()
+			// Only the timeout case gets a short server deadline; cancellation remains test-controlled.
 			statement := 5 * time.Second
 			if mode == "statement timeout" {
 				statement = 100 * time.Millisecond
@@ -135,11 +145,13 @@ func (s *readStoreSuite) TestBlockedReadTimeoutAndCancellationReleaseConnections
 				IdleInTransaction: 5 * time.Second,
 			})
 			require.NoError(t, err)
+			// Hold an exclusive table lock through an independent transaction to block artifact reads.
 			lock, err := s.Database.BeginTx(ctx, nil)
 			require.NoError(t, err)
 			defer func() { _ = lock.Rollback() }()
 			_, err = lock.ExecContext(ctx, "LOCK TABLE schema_registry.artifacts IN ACCESS EXCLUSIVE MODE")
 			require.NoError(t, err)
+			// Start the blocked read with its own cancellation context and buffered result channel.
 			readCtx, cancelRead := context.WithCancel(ctx)
 			defer cancelRead()
 			results := make(chan error, 1)
@@ -158,6 +170,7 @@ func (s *readStoreSuite) TestBlockedReadTimeoutAndCancellationReleaseConnections
 				}
 			}()
 			if mode == "client cancellation" {
+				// Cancel only after PostgreSQL reports the worker waiting on the test-owned lock.
 				require.Eventually(t, func() bool {
 					var blocked bool
 					queryErr := s.Database.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity WHERE application_name = 'schema-registry-blocked-read-test' AND wait_event_type = 'Lock')`).Scan(&blocked)
@@ -165,6 +178,7 @@ func (s *readStoreSuite) TestBlockedReadTimeoutAndCancellationReleaseConnections
 				}, 3*time.Second, 10*time.Millisecond)
 				cancelRead()
 			}
+			// Join the worker within the outer deadline before inspecting its failure evidence.
 			select {
 			case err = <-results:
 				joined = true
@@ -172,6 +186,7 @@ func (s *readStoreSuite) TestBlockedReadTimeoutAndCancellationReleaseConnections
 				require.FailNow(t, "blocked read did not return before its deadline")
 			}
 			require.Error(t, err)
+			// Distinguish server statement cancellation from the client's canceled context.
 			if mode == "statement timeout" {
 				var postgresError *pgconn.PgError
 				require.ErrorAs(t, err, &postgresError)
@@ -180,6 +195,7 @@ func (s *readStoreSuite) TestBlockedReadTimeoutAndCancellationReleaseConnections
 				require.ErrorIs(t, err, context.Canceled)
 			}
 			require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == 0 }, time.Second, time.Millisecond)
+			// Release the blocking lock and verify a fresh read succeeds without leaking connections.
 			require.NoError(t, lock.Rollback())
 			require.NoError(t, store.Read(ctx, func(ctx context.Context, snapshot *storage.Snapshot) error {
 				_, err := snapshot.Artifact(ctx, "device-r1")

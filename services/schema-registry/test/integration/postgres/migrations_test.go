@@ -14,6 +14,7 @@ import (
 
 // TestMigrationsSuite runs schema constraints and runtime privilege checks against a disposable migrated PostgreSQL database.
 func TestMigrationsSuite(t *testing.T) {
+	// Run database-only constraints and grants under the shared container and migration lifecycle.
 	runPostgreSQLSuite(t, new(migrationsSuite))
 }
 
@@ -22,9 +23,11 @@ type migrationsSuite struct {
 	PostgreSQLSuite
 }
 
-// TestMigrationsAndBoundaries verifies row constraints, uniqueness, reference integrity, shared mapping sources, and read-only runtime privileges.
-// It also verifies migrations provide no release-state transition routines or user-defined triggers.
+// TestMigrationsAndBoundaries verifies row constraints, uniqueness, reference integrity, shared mapping sources, and
+// read-only runtime privileges. It also verifies migrations provide no release-state transition routines or user-defined
+// triggers.
 func (suite *migrationsSuite) TestMigrationsAndBoundaries() {
+	// Create an ephemeral login that inherits only the migrated API role for later privilege checks.
 	t := suite.T()
 	ctx := suite.Context
 	conn := suite.Database
@@ -37,6 +40,7 @@ func (suite *migrationsSuite) TestMigrationsAndBoundaries() {
 
 	// Storage accepts structurally valid release metadata without interpreting its manifest payload.
 	t.Run("valid boundary row", func(t *testing.T) {
+		// Establish a release row that later artifact and uniqueness cases can reference.
 		_, insertErr := conn.ExecContext(ctx, `
 INSERT INTO schema_registry.releases (
     schema_version, manifest_digest, manifest_bytes, source_repository,
@@ -47,6 +51,7 @@ INSERT INTO schema_registry.releases (
 		require.NoError(t, insertErr)
 	})
 
+	// Submit invalid rows directly, without application validators, to exercise database-enforced boundaries.
 	for _, test := range []struct {
 		name  string
 		query string
@@ -84,6 +89,7 @@ INSERT INTO schema_registry.releases (
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// Each malformed insert must fail at the storage boundary.
 			_, insertErr := conn.ExecContext(ctx, test.query, test.args...)
 			require.Error(t, insertErr)
 		})
@@ -91,6 +97,7 @@ INSERT INTO schema_registry.releases (
 
 	// A release cannot select the same logical artifact identity twice.
 	t.Run("duplicate release selection is rejected", func(t *testing.T) {
+		// Insert a valid selection first, then repeat its complete logical identity.
 		insertArtifact(t, ctx, conn, "selection-revision", "selection", "https://registry.test/v1/resources/schema/selection/selection-revision")
 		_, insertErr := conn.ExecContext(ctx, `INSERT INTO schema_registry.release_artifacts (schema_version, kind, artifact_type, artifact_revision) VALUES ('1.0.0', 'schema', 'selection', 'selection-revision')`)
 		require.NoError(t, insertErr)
@@ -100,9 +107,11 @@ INSERT INTO schema_registry.releases (
 
 	// Canonical artifact locations and activation sequences each identify only one stored record.
 	t.Run("canonical URI and stored sequence are unique", func(t *testing.T) {
+		// Reuse an existing canonical URI on a distinct revision to isolate URI uniqueness.
 		insertArtifact(t, ctx, conn, "canonical-one", "canonical-one", "https://registry.test/v1/resources/schema/canonical-one/canonical")
 		_, insertErr := conn.ExecContext(ctx, `INSERT INTO schema_registry.artifacts (artifact_revision, kind, artifact_type, created_under_schema_version, schema_class, canonical_uri, payload_media_type, payload_digest, payload_size, payload_bytes) VALUES ('canonical-two', 'schema', 'canonical-two', '1.0.0', 'entity-type', 'https://registry.test/v1/resources/schema/canonical-one/canonical', 'application/schema+json', $1, 0, '')`, digest('e'))
 		require.Error(t, insertErr)
+		// Assign one activation sequence successfully, then reject another release claiming that sequence.
 		_, insertErr = conn.ExecContext(ctx, `UPDATE schema_registry.releases SET activated_sequence = 1 WHERE schema_version = '1.0.0'`)
 		require.NoError(t, insertErr)
 		_, insertErr = conn.ExecContext(ctx, `INSERT INTO schema_registry.releases (schema_version, manifest_digest, manifest_bytes, source_repository, source_commit, activated_sequence) VALUES ('1.0.1', $1, '{}', 'https://example.test/repository', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1)`, "sha-256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
@@ -111,6 +120,7 @@ INSERT INTO schema_registry.releases (
 
 	// The storage pointer accepts a stored release; application reads separately enforce activated visibility.
 	t.Run("pre-populated current state accepts a stored release", func(t *testing.T) {
+		// Point storage at a release without an activation sequence to separate foreign keys from reader visibility rules.
 		_, insertErr := conn.ExecContext(ctx, `INSERT INTO schema_registry.releases (schema_version, manifest_digest, manifest_bytes, source_repository, source_commit) VALUES ('9.0.0', $1, '{}', 'https://example.test/repository', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')`, "sha-256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
 		require.NoError(t, insertErr)
 		_, insertErr = conn.ExecContext(ctx, `UPDATE schema_registry.registry_state SET current_schema_version = '9.0.0' WHERE singleton = true`)
@@ -119,6 +129,7 @@ INSERT INTO schema_registry.releases (
 
 	// Migrations establish read-model storage without implementing activation workflows inside the database.
 	t.Run("migration has no state-transition routines or triggers", func(t *testing.T) {
+		// Inspect PostgreSQL's catalogs rather than inferring behavior from the migration source text.
 		var routineCount int
 		require.NoError(t, conn.QueryRowContext(ctx, `
 SELECT count(*)
@@ -127,6 +138,7 @@ JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = procedure.pronamesp
 WHERE namespace.nspname = 'schema_registry'`).Scan(&routineCount))
 		require.Zero(t, routineCount)
 
+		// Exclude internal constraint triggers while rejecting user-defined triggers in the registry schema.
 		var triggerCount int
 		require.NoError(t, conn.QueryRowContext(ctx, `
 SELECT count(*)
@@ -140,12 +152,14 @@ WHERE namespace.nspname = 'schema_registry'
 
 	// A declared zero-length bytea value satisfies storage constraints independently of artifact format validation.
 	t.Run("zero length payload is valid", func(t *testing.T) {
+		// Pair a zero declared size with empty bytes so the row satisfies size consistency constraints.
 		_, insertErr := conn.ExecContext(ctx, `INSERT INTO schema_registry.artifacts (artifact_revision, kind, artifact_type, created_under_schema_version, schema_class, canonical_uri, payload_media_type, payload_digest, payload_size, payload_bytes) VALUES ('empty-payload', 'schema', 'empty-payload', '1.0.0', 'entity-type', 'https://registry.test/v1/resources/schema/empty-payload/empty-payload', 'application/schema+json', $1, 0, '')`, digest('a'))
 		require.NoError(t, insertErr)
 	})
 
 	// Mapping references must exist, but distinct mappings may share sources and repeat targets at different ordinals.
 	t.Run("missing references fail and shared mapping sources are accepted", func(t *testing.T) {
+		// Reject a missing selected revision before creating all rows needed for valid mapping references.
 		_, queryErr := conn.ExecContext(ctx, `INSERT INTO schema_registry.release_artifacts (schema_version, kind, artifact_type, artifact_revision) VALUES ('9.0.0', 'schema', 'missing', 'unknown-revision')`)
 		require.Error(t, queryErr)
 		insertArtifact(t, ctx, conn, "mapping-one", "mapping-one", "https://registry.test/v1/resources/schema/mapping-one/mapping-one")
@@ -158,18 +172,22 @@ WHERE namespace.nspname = 'schema_registry'
 			_, queryErr = conn.ExecContext(ctx, `INSERT INTO schema_registry.release_artifacts (schema_version,kind,artifact_type,artifact_revision) VALUES ('9.0.0','schema',$1,$1)`, revision)
 			require.NoError(t, queryErr)
 		}
+		// Two mapping identities may resolve to the same selected source revision.
 		for _, revision := range []string{"mapping-one", "mapping-two"} {
 			_, queryErr = conn.ExecContext(ctx, `INSERT INTO schema_registry.source_mapping_details (schema_version,mapping_revision,source_artifact_type,source_revision,target_schema_version,engine_language,engine_language_version,execution_profile) VALUES ('9.0.0',$1,'mapping-source','mapping-source','9.0.0','language','1.0.0','profile')`, revision)
 			require.NoError(t, queryErr)
 		}
+		// Repeating a target is valid when transformations occupy distinct ordinals.
 		for ordinal := range 2 {
 			_, queryErr = conn.ExecContext(ctx, `INSERT INTO schema_registry.source_mapping_transformations (schema_version,mapping_revision,ordinal,target_artifact_type,target_revision,cardinality,program_name,program_digest) VALUES ('9.0.0','mapping-one',$1,'mapping-target','mapping-target','one','program-one',$2)`, ordinal, digest('a'))
 			require.NoError(t, queryErr)
 		}
+		// Duplicate mapping details and condition references to missing programs must fail.
 		_, queryErr = conn.ExecContext(ctx, `INSERT INTO schema_registry.source_mapping_details (schema_version,mapping_revision,source_artifact_type,source_revision,target_schema_version,engine_language,engine_language_version,execution_profile) VALUES ('9.0.0','mapping-one','mapping-source','mapping-source','9.0.0','language','1.0.0','profile')`)
 		require.Error(t, queryErr)
 		_, queryErr = conn.ExecContext(ctx, `UPDATE schema_registry.source_mapping_details SET condition_program_name = 'missing', condition_program_digest = $1 WHERE schema_version = '9.0.0' AND mapping_revision = 'mapping-two'`, digest('a'))
 		require.Error(t, queryErr)
+		// Vary ordinals, target references, cardinality, and program references to cover transformation constraints.
 		for _, invalid := range []struct {
 			ordinal                      int
 			target, cardinality, program string
@@ -188,6 +206,7 @@ WHERE namespace.nspname = 'schema_registry'
 
 	// The API role reads projected mapping tables but cannot mutate mapping or singleton state rows.
 	t.Run("runtime role is read only", func(t *testing.T) {
+		// Assume the API role on the administrative handle and compare allowed reads with denied mutations.
 		_, roleErr := conn.ExecContext(ctx, "SET ROLE schema_introspection_api")
 		require.NoError(t, roleErr)
 		for _, table := range []string{"source_mapping_details", "source_mapping_transformations"} {
@@ -201,18 +220,21 @@ WHERE namespace.nspname = 'schema_registry'
 		}
 		_, roleErr = conn.ExecContext(ctx, "INSERT INTO schema_registry.registry_state (singleton) VALUES (false)")
 		require.Error(t, roleErr)
+		// Restore administrative privileges for subsequent fixture and cleanup operations.
 		_, roleErr = conn.ExecContext(ctx, "RESET ROLE")
 		require.NoError(t, roleErr)
 	})
 
 	// A runtime login cannot create temporary, registry, or migration tables or perform any registry mutation.
 	t.Run("runtime login assumes only read role", func(t *testing.T) {
+		// Connect as the restricted login so administrative privileges cannot mask missing grant restrictions.
 		runtimeURL := replaceDatabaseUser(databaseURL, "schema_registry_runtime_test", runtimePassword)
 		runtimeConn, openErr := sql.Open("pgx", runtimeURL)
 		require.NoError(t, openErr)
 		t.Cleanup(func() { require.NoError(t, runtimeConn.Close()) })
 		_, roleErr := runtimeConn.ExecContext(ctx, "SET ROLE schema_introspection_api")
 		require.NoError(t, roleErr)
+		// Attempt temporary-table creation, schema changes, and each form of registry state mutation.
 		for _, operation := range []string{
 			"CREATE TEMPORARY TABLE denied_temp (id integer)",
 			"CREATE TABLE schema_registry.denied_ddl (id integer)",
@@ -227,6 +249,7 @@ WHERE namespace.nspname = 'schema_registry'
 		}
 	})
 
+	// Remove the cluster-level test login, which migration rollback does not own.
 	_, err = conn.ExecContext(ctx, `DROP ROLE schema_registry_runtime_test`)
 	require.NoError(t, err)
 }

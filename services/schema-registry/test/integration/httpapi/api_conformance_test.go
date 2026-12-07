@@ -28,6 +28,7 @@ import (
 // TestAPIConformanceWithPostgres verifies healthy probes, versionless no-active-release responses, and unavailable readiness after drain or pool closure.
 // It covers the network-to-database boundary using an empty migrated registry.
 func TestAPIConformanceWithPostgres(t *testing.T) {
+	// Start a disposable database and register cleanup, or skip when container startup is unavailable.
 	ctx := context.Background()
 	container, err := tcpostgres.Run(ctx, "postgres:18",
 		tcpostgres.WithDatabase("schema_registry"),
@@ -40,6 +41,7 @@ func TestAPIConformanceWithPostgres(t *testing.T) {
 	}
 	t.Cleanup(func() { require.NoError(t, container.Terminate(ctx)) })
 
+	// Apply production migrations through a separate administrative database handle.
 	databaseURL, err := container.ConnectionString(ctx, "sslmode=disable")
 	require.NoError(t, err)
 	migrationDatabase, err := sql.Open("pgx", databaseURL)
@@ -49,6 +51,7 @@ func TestAPIConformanceWithPostgres(t *testing.T) {
 	require.NoError(t, goose.SetDialect("postgres"))
 	require.NoError(t, goose.UpContext(ctx, migrationDatabase, filepath.Join("..", "..", "..", "migrations")))
 
+	// Connect production readers and readiness checks to the migrated, empty registry.
 	database, err := pgxpool.New(ctx, databaseURL)
 	require.NoError(t, err)
 	t.Cleanup(database.Close)
@@ -61,27 +64,32 @@ func TestAPIConformanceWithPostgres(t *testing.T) {
 	checker := &poolChecker{pool: database}
 	reader := release.NewPostgresReader(store)
 	server := httpapi.NewWithServices(apiConfig(), checker, release.New(reader), artifact.New(reader))
+	// Exercise the handler through real HTTP exchanges rather than direct handler calls.
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(httpServer.Close)
 	client := &http.Client{Timeout: time.Second}
 
+	// An available database makes both probes healthy before any release exists.
 	for _, path := range []string{"/healthz", "/readyz"} {
 		response := getAPIResponse(t, client, httpServer.URL+path)
 		assert.Equal(t, http.StatusOK, response.StatusCode, path)
 		require.NoError(t, response.Body.Close())
 	}
 
+	// Discovery without an active release returns unavailable without inventing a schema version.
 	response := getAPIResponse(t, client, httpServer.URL+"/v1/registry")
 	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 	assert.Equal(t, "no-cache", response.Header.Get("Cache-Control"))
 	assert.Empty(t, response.Header.Get("Schema-Version"))
 	require.NoError(t, response.Body.Close())
 
+	// Draining disables readiness before the database pool closes.
 	server.Drain()
 	response = getAPIResponse(t, client, httpServer.URL+"/readyz")
 	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 	require.NoError(t, response.Body.Close())
 
+	// Closing the pool must leave readiness unavailable as well.
 	checker.Close()
 	response = getAPIResponse(t, client, httpServer.URL+"/readyz")
 	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)

@@ -29,6 +29,7 @@ type PostgreSQLSuite struct {
 
 // SetupSuite provisions a disposable PostgreSQL server and a migration-capable connection for database boundary tests.
 func (suite *PostgreSQLSuite) SetupSuite() {
+	// Start one container for the suite and wait until PostgreSQL finishes its startup sequence.
 	suite.Context = context.Background()
 
 	container, err := tcpostgres.Run(
@@ -44,10 +45,12 @@ func (suite *PostgreSQLSuite) SetupSuite() {
 	suite.Require().NoError(err)
 	suite.Container = container
 
+	// Retain the resolved endpoint so individual tests can create their own production pools.
 	databaseURL, err := container.ConnectionString(suite.Context, "sslmode=disable")
 	suite.Require().NoError(err)
 	suite.DatabaseURL = databaseURL
 
+	// Keep an administrative handle for migrations, fixture insertion, and controlled corruption.
 	database, err := sql.Open("pgx", databaseURL)
 	suite.Require().NoError(err)
 	suite.Database = database
@@ -57,16 +60,19 @@ func (suite *PostgreSQLSuite) SetupSuite() {
 
 // SetupTest applies migrations so each test begins with an empty registry schema.
 func (suite *PostgreSQLSuite) SetupTest() {
+	// Recreate the registry tables before each serial suite method loads its own fixtures.
 	suite.Require().NoError(goose.UpContext(suite.Context, suite.Database, migrationDirectory()))
 }
 
 // TearDownTest rolls back the registry migration to isolate database fixtures between tests.
 func (suite *PostgreSQLSuite) TearDownTest() {
+	// Remove the registry tables so subsequent methods cannot inherit fixture state.
 	suite.Require().NoError(goose.DownContext(suite.Context, suite.Database, migrationDirectory()))
 }
 
 // TearDownSuite closes database handles and terminates the suite-owned container.
 func (suite *PostgreSQLSuite) TearDownSuite() {
+	// Release the administrative handle before terminating the suite-owned database server.
 	if suite.Database != nil {
 		suite.Require().NoError(suite.Database.Close())
 	}
@@ -82,5 +88,6 @@ func migrationDirectory() string {
 
 // runPostgreSQLSuite connects database test suites to testify's setup, isolation, and cleanup lifecycle.
 func runPostgreSQLSuite(t *testing.T, testSuite suite.TestingSuite) {
+	// Let testify discover test methods and invoke the shared setup and teardown hooks.
 	suite.Run(t, testSuite)
 }
