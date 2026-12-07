@@ -129,6 +129,10 @@ func (s *Snapshot) ArtifactHistory(
 	maxSequence int64,
 	limit int,
 ) ([]model.ReleaseArtifact, error) {
+	// Apply the same activated-snapshot validation as release pagination before using history cursor coordinates.
+	if err := s.validateActivationCursor(ctx, beforeSequence, maxSequence); err != nil {
+		return nil, err
+	}
 	// Bound activated selections by an exclusive continuation position and inclusive immutable activation ceiling.
 	const query = `
 SELECT ra.schema_version, ra.kind, ra.artifact_type, ra.artifact_revision, rel.activated_sequence

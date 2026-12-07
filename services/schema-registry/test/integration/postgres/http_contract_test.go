@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/introspection/artifact"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/introspection/httpapi"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/introspection/release"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/pagination"
 	storage "github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/storage/postgres"
 	v1 "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/api/v1"
 	artifactmodel "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/artifact"
@@ -120,6 +122,161 @@ func (s *runtimePoolSuite) runtimeHTTPServer(fixtures ...registryFixture) (*sql.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return database, server, client
+}
+
+// TestCursorSnapshotValidationOverHTTP checks unsigned cursor domains through production services and real PostgreSQL reads.
+func (s *runtimePoolSuite) TestCursorSnapshotValidationOverHTTP() {
+	// Arrange two activated releases with enough schemas and history selections to paginate every affected collection.
+	t := s.T()
+	initial := registryFixture{
+		version: "1.0.0",
+		artifacts: []artifactmodel.Artifact{
+			fixtureSchema("device", "device-r1", "1.0.0", []byte("true"), nil),
+			fixtureSchema("other", "other-r1", "1.0.0", []byte("true"), nil),
+		},
+	}
+	previous := fixtureRelease(t, initial)
+	next := registryFixture{version: "1.1.0", previous: &previous, artifacts: initial.artifacts}
+	database, server, client := s.runtimeHTTPServer(initial, next)
+	type continuation struct {
+		path    string
+		payload pagination.Payload
+		mutable bool
+	}
+	collections := []continuation{
+		{path: "/v1/releases", mutable: true},
+		{path: "/v1/artifact-kinds/schema/device/history", mutable: true},
+		{path: "/v1/releases/1.1.0/artifacts"},
+		{path: "/v1/releases/1.1.0/schemas"},
+	}
+	for index := range collections {
+		// Capture genuine first-page coordinates, then decode them as an unsigned caller can.
+		collection := &collections[index]
+		response := requestNetwork(t, client, http.MethodGet, server.URL+collection.path+"?limit=1", "")
+		require.Equal(t, http.StatusOK, response.status, string(response.body))
+		var page v1.Page[json.RawMessage]
+		require.NoError(t, json.Unmarshal(response.body, &page))
+		require.NotNil(t, page.NextCursor)
+		raw, err := base64.RawURLEncoding.DecodeString(*page.NextCursor)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, &collection.payload))
+	}
+
+	// Advance current state after cursor capture and persist a further release without activating it.
+	previous = fixtureRelease(t, next)
+	later := registryFixture{version: "1.2.0", previous: &previous, artifacts: initial.artifacts}
+	_, err := loadValidatedFixture(t, t.Context(), database, later)
+	require.NoError(t, err)
+	// Rebuild fixture-owned lineage because the population helper inserts the complete activated chain.
+	_, err = database.ExecContext(t.Context(), `DELETE FROM schema_registry.release_lineage`)
+	require.NoError(t, err)
+	require.NoError(t, prepopulateReadModelState(t.Context(), database, later.version, map[string]int64{
+		initial.version: 1, next.version: 2, later.version: 3,
+	}))
+	previous = fixtureRelease(t, later)
+	inactive := registryFixture{version: "1.3.0", previous: &previous, artifacts: initial.artifacts}
+	_, err = loadValidatedFixture(t, t.Context(), database, inactive)
+	require.NoError(t, err)
+
+	// Re-encode caller-controlled state and verify GET, conditional GET, and HEAD share error and validator semantics.
+	check := func(t *testing.T, path string, payload pagination.Payload, want int, code string) {
+		t.Helper()
+		token, encodeErr := pagination.New().Encode(payload)
+		require.NoError(t, encodeErr)
+		target := server.URL + path + "?limit=1&cursor=" + url.QueryEscape(token)
+		for _, request := range []struct{ method, tag string }{
+			{http.MethodGet, ""}, {http.MethodGet, "*"}, {http.MethodHead, ""},
+		} {
+			response := requestNetwork(t, client, request.method, target, request.tag)
+			require.Equal(t, want, response.status, "%s %s: %s", request.method, path, response.body)
+			assert.Equal(t, later.version, response.header.Get("Schema-Version"))
+			if code != "" {
+				assert.Empty(t, response.header.Get("ETag"))
+				assert.Empty(t, response.header.Get("Content-Digest"))
+				if request.method != http.MethodHead {
+					assert.Contains(t, string(response.body), `"code":"`+code+`"`)
+					assert.NotContains(t, string(response.body), `"items"`)
+				}
+			}
+			if request.method == http.MethodHead {
+				assert.Empty(t, response.body)
+			}
+		}
+	}
+	for _, collection := range collections {
+		t.Run(collection.path, func(t *testing.T) {
+			// Confirm genuine and independently re-encoded valid state remains usable after a later activation.
+			token, encodeErr := pagination.New().Encode(collection.payload)
+			require.NoError(t, encodeErr)
+			response := requestNetwork(t, client, http.MethodGet, server.URL+collection.path+"?limit=1&cursor="+url.QueryEscape(token), "")
+			require.Equal(t, http.StatusOK, response.status, string(response.body))
+			var page v1.Page[json.RawMessage]
+			require.NoError(t, json.Unmarshal(response.body, &page))
+			require.Len(t, page.Items, 1)
+			assert.Nil(t, page.NextCursor, "later activation must not enter the captured page")
+			if collection.mutable {
+				// Accept a caller-selected available ceiling without authenticating the token's origin.
+				payload := collection.payload
+				payload.Snapshot = "3"
+				token, encodeErr = pagination.New().Encode(payload)
+				require.NoError(t, encodeErr)
+				response = requestNetwork(t, client, http.MethodGet, server.URL+collection.path+"?limit=1&cursor="+url.QueryEscape(token), "")
+				require.Equal(t, http.StatusOK, response.status, string(response.body))
+				require.NoError(t, json.Unmarshal(response.body, &page))
+				require.Len(t, page.Items, 1)
+				assert.Nil(t, page.NextCursor)
+			}
+
+			// Mutate only the snapshot coordinate, preserving valid resource, filter, limit, sort, and last-position bindings.
+			invalidSnapshots := []string{"garbage", "0", "-1", "4", "9223372036854775808"}
+			if !collection.mutable {
+				invalidSnapshots = append(invalidSnapshots, initial.version, later.version, inactive.version, "9.9.9")
+			}
+			for _, invalid := range invalidSnapshots {
+				payload := collection.payload
+				payload.Snapshot = invalid
+				check(t, collection.path, payload, http.StatusBadRequest, "invalid-cursor")
+			}
+			if collection.mutable {
+				// Reject a valid activated last position above the snapshot, not merely malformed numeric input.
+				payload := collection.payload
+				payload.Last = "3"
+				check(t, collection.path, payload, http.StatusBadRequest, "invalid-cursor")
+				return
+			}
+
+			// Bind both immutable coordinates to unavailable or inactive releases; equality alone must not establish visibility.
+			for _, version := range []string{inactive.version, "9.9.9"} {
+				payload := collection.payload
+				payload.Filters = make(map[string]string, len(collection.payload.Filters))
+				for key, value := range collection.payload.Filters {
+					payload.Filters[key] = value
+				}
+				payload.Filters["version"], payload.Snapshot = version, version
+				path := strings.Replace(collection.path, next.version, version, 1)
+				check(t, path, payload, http.StatusBadRequest, "invalid-cursor")
+			}
+		})
+	}
+
+	// Remove an activation below the request-current ceiling to distinguish unavailable coordinates from future numeric values.
+	_, err = database.ExecContext(t.Context(), `UPDATE schema_registry.releases SET activated_sequence = NULL WHERE schema_version = $1`, next.version)
+	require.NoError(t, err)
+	for _, collection := range collections[:2] {
+		check(t, collection.path, collection.payload, http.StatusBadRequest, "invalid-cursor")
+		payload := collection.payload
+		payload.Snapshot = "3"
+		check(t, collection.path, payload, http.StatusBadRequest, "invalid-cursor")
+	}
+	// Restore fixture state before shared runtime-suite cleanup and prove valid continuations recover.
+	_, err = database.ExecContext(t.Context(), `UPDATE schema_registry.releases SET activated_sequence = 2 WHERE schema_version = $1`, next.version)
+	require.NoError(t, err)
+	for _, collection := range collections[:2] {
+		token, encodeErr := pagination.New().Encode(collection.payload)
+		require.NoError(t, encodeErr)
+		response := requestNetwork(t, client, http.MethodGet, server.URL+collection.path+"?limit=1&cursor="+url.QueryEscape(token), "")
+		require.Equal(t, http.StatusOK, response.status, string(response.body))
+	}
 }
 
 // TestPopulatedRuntimeHTTPContract verifies runtime-role reads expose exact content, version headers,

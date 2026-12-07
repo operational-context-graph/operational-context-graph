@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/model"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/pagination"
 )
 
 var (
@@ -256,6 +257,10 @@ func (s *Snapshot) Releases(ctx context.Context, beforeSequence *int64, limit in
 
 // ReleasesAt returns activated releases within a cursor-bound read snapshot.
 func (s *Snapshot) ReleasesAt(ctx context.Context, beforeSequence *int64, maxSequence int64, limit int) ([]model.Release, error) {
+	// Validate caller-controlled continuation coordinates in this same database view before reading the bounded chain.
+	if err := s.validateActivationCursor(ctx, beforeSequence, maxSequence); err != nil {
+		return nil, err
+	}
 	// Validate the full bounded chain before selecting a page, including predecessors outside the returned page.
 	if err := s.validateReleaseChain(ctx, maxSequence); err != nil {
 		return nil, err
@@ -308,6 +313,30 @@ LIMIT $3`
 		releases[index] = release.release
 	}
 	return releases, nil
+}
+
+// validateActivationCursor requires available activated coordinates within the request's captured activation ceiling.
+func (s *Snapshot) validateActivationCursor(ctx context.Context, beforeSequence *int64, maxSequence int64) error {
+	// Initial pages use server-owned coordinates; only continuations carry untrusted snapshot state.
+	if beforeSequence == nil {
+		return nil
+	}
+	if maxSequence <= 0 || maxSequence > s.Current.SnapshotSequence || *beforeSequence <= 0 || *beforeSequence > maxSequence {
+		return pagination.ErrInvalid
+	}
+
+	// A numeric coordinate alone does not establish that its release exists and is activated in this read snapshot.
+	const query = `
+SELECT EXISTS (SELECT 1 FROM schema_registry.releases WHERE activated_sequence = $1),
+       EXISTS (SELECT 1 FROM schema_registry.releases WHERE activated_sequence = $2)`
+	var ceilingExists, positionExists bool
+	if err := s.tx.QueryRow(ctx, query, maxSequence, *beforeSequence).Scan(&ceilingExists, &positionExists); err != nil {
+		return fmt.Errorf("validate activation cursor: %w", err)
+	}
+	if !ceilingExists || !positionExists {
+		return pagination.ErrInvalid
+	}
+	return nil
 }
 
 // IsAncestor verifies immutable same-chain ancestry using indexed endpoint

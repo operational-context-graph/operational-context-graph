@@ -401,6 +401,8 @@ func (s *Server) writeReleaseError(c *gin.Context, err error) {
 	var code ErrorCode
 	var retryAfter time.Duration
 	switch {
+	case errors.Is(err, pagination.ErrInvalid):
+		code = InvalidCursor
 	case errors.Is(err, postgres.ErrNoActiveRelease):
 		code, retryAfter = NoActiveRelease, s.cfg.Admission.RetryInterval
 	case errors.Is(err, postgres.ErrNotFound):

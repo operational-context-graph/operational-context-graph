@@ -97,7 +97,7 @@ func (s *Server) schemas(c *gin.Context) {
 			token,
 			pagination.Payload{Resource: "release-schemas", Limit: limit, Sort: "artifact-type", Filters: filters},
 		)
-		if decodeErr != nil || !artifactmodel.ValidLogicalType(payload.Last) {
+		if decodeErr != nil || !artifactmodel.ValidLogicalType(payload.Last) || payload.Snapshot != version {
 			s.writeArtifactValidationError(c, InvalidCursor)
 			return
 		}
@@ -114,7 +114,7 @@ func (s *Server) schemas(c *gin.Context) {
 	// Fetch one extra selected schema to detect whether another page exists.
 	page, err := s.artifacts.List(c.Request.Context(), version, filter, afterKind, afterType, limit+1)
 	if err != nil {
-		s.writeArtifactError(c, err, ReleaseNotFound)
+		s.writeCollectionError(c, err, ReleaseNotFound)
 		return
 	}
 
@@ -428,7 +428,7 @@ func (s *Server) mappingCollection(c *gin.Context, nested, packages bool) {
 	if packages {
 		result, lookupErr := s.artifacts.SourceMappingPackages(c.Request.Context(), version, filter, afterType, limit+1)
 		if lookupErr != nil {
-			s.writeArtifactError(c, lookupErr, SchemaNotInRelease)
+			s.writeCollectionError(c, lookupErr, SchemaNotInRelease)
 			return
 		}
 		current = result.Current.SchemaVersion
@@ -451,7 +451,7 @@ func (s *Server) mappingCollection(c *gin.Context, nested, packages bool) {
 	} else {
 		result, err := s.artifacts.SourceMappings(c.Request.Context(), version, filter, afterType, limit+1)
 		if err != nil {
-			s.writeArtifactError(c, err, SchemaNotInRelease)
+			s.writeCollectionError(c, err, SchemaNotInRelease)
 			return
 		}
 		current = result.Current.SchemaVersion

@@ -117,7 +117,7 @@ func (s *Server) releaseArtifacts(c *gin.Context) {
 		}
 		parts := strings.Split(payload.Last, "\x00")
 		// Validate both coordinates because unsigned cursor contents remain caller-controlled.
-		if len(parts) != 2 || !validKind(parts[0]) || !artifactmodel.ValidLogicalType(parts[1]) {
+		if len(parts) != 2 || !validKind(parts[0]) || !artifactmodel.ValidLogicalType(parts[1]) || payload.Snapshot != version {
 			s.writeArtifactValidationError(c, InvalidCursor)
 			return
 		}
@@ -126,7 +126,7 @@ func (s *Server) releaseArtifacts(c *gin.Context) {
 	// Fetch one lookahead item to detect continuation without counting the entire collection.
 	page, err := s.artifacts.List(c.Request.Context(), version, filter, afterKind, afterType, limit+1)
 	if err != nil {
-		s.writeArtifactError(c, err, ReleaseNotFound)
+		s.writeCollectionError(c, err, ReleaseNotFound)
 		return
 	}
 	// Encode the last returned selection, then remove the lookahead item from the public page.
@@ -465,6 +465,17 @@ func validSchemaClass(value string) bool {
 func (s *Server) writeArtifactValidationError(c *gin.Context, code ErrorCode) {
 	// Reuse release discovery so registry availability takes precedence over application-level validation failures.
 	s.writeReleaseValidationError(c, code)
+}
+
+// writeCollectionError classifies unavailable immutable cursor snapshots without changing first-page absence semantics.
+func (s *Server) writeCollectionError(c *gin.Context, err error, notFound ErrorCode) {
+	// A continuation must name an activated release; preserve metadata already resolved by the failed read.
+	if c.Query("cursor") != "" && errors.Is(err, artifact.ErrReleaseNotFound) {
+		current, _, _ := release.RequestMetadata(err)
+		s.writeReleaseError(c, release.WithRequestMetadata(current, "", pagination.ErrInvalid))
+		return
+	}
+	s.writeArtifactError(c, err, notFound)
 }
 
 // writeArtifactError distinguishes missing releases, missing route-specific items, and integrity failures while preserving resolved versions.

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -12,7 +13,64 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/model"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/pagination"
 )
+
+// TestValidateActivationCursor checks coordinate bounds, activated visibility, and database failure classification.
+func TestValidateActivationCursor(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name           string
+		before         int64
+		ceiling        int64
+		ceilingExists  bool
+		positionExists bool
+		query          bool
+		cause          error
+		want           error
+	}{
+		{name: "valid older snapshot", before: 2, ceiling: 2, ceilingExists: true, positionExists: true, query: true},
+		{name: "zero ceiling", before: 1, want: pagination.ErrInvalid},
+		{name: "negative ceiling", before: 1, ceiling: -1, want: pagination.ErrInvalid},
+		{name: "future ceiling", before: 2, ceiling: 4, want: pagination.ErrInvalid},
+		{name: "zero position", ceiling: 2, want: pagination.ErrInvalid},
+		{name: "negative position", before: -1, ceiling: 2, want: pagination.ErrInvalid},
+		{name: "position above ceiling", before: 3, ceiling: 2, want: pagination.ErrInvalid},
+		{name: "unavailable ceiling", before: 1, ceiling: 2, positionExists: true, query: true, want: pagination.ErrInvalid},
+		{name: "unavailable position", before: 1, ceiling: 2, ceilingExists: true, query: true, want: pagination.ErrInvalid},
+		{name: "database failure", before: 1, ceiling: 2, query: true, cause: errors.New("cursor query failed")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Arrange a captured ceiling and exact visibility evidence, or fail before any query for invalid bounds.
+			tx := new(queryTestTx)
+			tx.Test(t)
+			if test.query {
+				row := valueRow(test.ceilingExists, test.positionExists)
+				if test.cause != nil {
+					row = failingRow(test.cause)
+				}
+				tx.On("QueryRow", mock.Anything, mock.Anything, []any{test.ceiling, test.before}).Return(row).Once()
+			}
+			snapshot := &Snapshot{tx: tx, Current: model.CurrentState{SnapshotSequence: 3}}
+
+			// Execute validation and distinguish invalid caller state from an operational database failure.
+			err := snapshot.validateActivationCursor(t.Context(), &test.before, test.ceiling)
+			if test.cause != nil {
+				require.ErrorIs(t, err, test.cause)
+				assert.NotErrorIs(t, err, pagination.ErrInvalid)
+			} else {
+				require.ErrorIs(t, err, test.want)
+			}
+
+			// Verify initial pages bypass cursor validation, and all expected continuation queries are consumed.
+			require.NoError(t, snapshot.validateActivationCursor(t.Context(), nil, 3))
+			tx.AssertExpectations(t)
+			if !test.query {
+				tx.AssertNotCalled(t, "QueryRow", mock.Anything, mock.Anything, mock.Anything)
+			}
+		})
+	}
+}
 
 // TestTimeoutsValidate verifies positive database timeouts pass and a disabled timeout fails validation.
 func TestTimeoutsValidate(t *testing.T) {
