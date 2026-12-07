@@ -1,25 +1,20 @@
 enabled: true
-
 nameOverride: ""
 fullnameOverride: ""
-
 image:
   repository: ghcr.io/operational-context-graph/inventory-connector
   tag: "0.0.1"
-  digest: ""
+  digest: "sha256:6392c7c50169355694109ed3801ac6244eaab428a001b3338ff2c4920f5045dc"
   pullPolicy: IfNotPresent
-
 netbox:
   baseURL: ""
   pageSize: 1000
   tokenSecret:
     name: ""
     key: token
-
 grpc:
   endpoint: ""
   connectorID: "ocg-inventory-connector"
-
 connector:
   schemaVersion: "0.0.1"
   # schedule is the cron expression for the recurring run. The connector stays a
@@ -101,7 +96,6 @@ connector:
     - "virtualization/interfaces/"
     - "virtualization/virtual-disks/"
     - "virtualization/virtual-machines/"
-
 # tls configures mTLS for the gRPC connection.
 # Set enabled: true and provide a secretName referencing a Secret with:
 #   tls.crt: client certificate PEM
@@ -110,13 +104,10 @@ tls:
   enabled: false
   secretName: ""
   mountPath: /etc/tls
-
 resources: {}
-
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 1000
-
 securityContext:
   allowPrivilegeEscalation: false
   capabilities:
