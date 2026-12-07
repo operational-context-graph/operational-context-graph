@@ -1,5 +1,8 @@
 # Schema Registry
 
+The _Schema Registry_ is the canonical source of the Operational Context Graph's data schema. It stores and versions
+every entity type, identifier type, edge type, and source mapping as immutable schema artifacts.
+
 ## Local Development
 
 ### Prerequisites
