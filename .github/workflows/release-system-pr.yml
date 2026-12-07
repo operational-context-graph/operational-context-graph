@@ -121,7 +121,11 @@ jobs:
           V_INVENTORY_STORE: ${{ inputs.version_inventory_store }}
           V_TELEMETRY_STORE: ${{ inputs.version_telemetry_store }}
           VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
+          APP_USER_ID=$(gh api "/users/${APP_SLUG}[bot]" --jq .id)
+          scripts/configure-git-identity.sh "$APP_SLUG" "$APP_USER_ID"
           # Resolve versions the same way pin-subchart-versions.sh does — use the
           # input if set, otherwise fall back to the latest git tag for each service.
           resolve() {
