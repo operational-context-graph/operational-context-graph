@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/model"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/pagination"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/storage/postgres"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/artifact"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/manifest"
@@ -50,6 +51,7 @@ type testSnapshot struct {
 	currentErr  error
 	historyErr  error
 	artifactErr error
+	releaseErr  error
 }
 
 // CurrentState supplies the controlled current pointer and paging ceiling.
@@ -71,12 +73,114 @@ func (s *testSnapshot) CurrentRelease(ctx context.Context) (model.Release, error
 
 // Release returns a fixture release or ErrNotFound for an absent version.
 func (s *testSnapshot) Release(_ context.Context, version string) (model.Release, error) {
+	if s.releaseErr != nil {
+		return model.Release{}, s.releaseErr
+	}
 	// Match the requested version exactly and model absent releases with the storage sentinel.
 	value, ok := s.releases[version]
 	if !ok {
 		return model.Release{}, postgres.ErrNotFound
 	}
 	return value, nil
+}
+
+// TestResolvePageSnapshot validates captured labels without assuming the current pointer selects the latest activation.
+func TestResolvePageSnapshot(t *testing.T) {
+	// Arrange request-current state independently from the available activation ceiling and historical release.
+	failure := errors.New("release query failed")
+	current := model.CurrentState{SchemaVersion: "2.0.0", ActivationSequence: 2, SnapshotSequence: 4}
+	for _, test := range []struct {
+		name       string
+		captured   *PageSnapshot
+		activation int64
+		lookupErr  error
+		wantErr    error
+	}{
+		{
+			name: "initial",
+		},
+		{
+			name:       "captured older pointer",
+			captured:   &PageSnapshot{SchemaVersion: "1.0.0", Sequence: 3},
+			activation: 1,
+		},
+		{
+			name:       "at ceiling",
+			captured:   &PageSnapshot{SchemaVersion: "1.0.0", Sequence: 3},
+			activation: 3,
+		},
+		{
+			name:     "missing version",
+			captured: &PageSnapshot{Sequence: 3},
+			wantErr:  pagination.ErrInvalid,
+		},
+		{
+			name:     "malformed version",
+			captured: &PageSnapshot{SchemaVersion: "01.0.0", Sequence: 3},
+			wantErr:  pagination.ErrInvalid,
+		},
+		{
+			name:     "zero ceiling",
+			captured: &PageSnapshot{SchemaVersion: "1.0.0"},
+			wantErr:  pagination.ErrInvalid,
+		},
+		{
+			name:     "future ceiling",
+			captured: &PageSnapshot{SchemaVersion: "1.0.0", Sequence: 5},
+			wantErr:  pagination.ErrInvalid,
+		},
+		{
+			name:      "missing release",
+			captured:  &PageSnapshot{SchemaVersion: "1.0.0", Sequence: 3},
+			lookupErr: postgres.ErrNotFound,
+			wantErr:   pagination.ErrInvalid,
+		},
+		{
+			name:     "inactive release",
+			captured: &PageSnapshot{SchemaVersion: "1.0.0", Sequence: 3},
+			wantErr:  pagination.ErrInvalid,
+		},
+		{
+			name:       "above ceiling",
+			captured:   &PageSnapshot{SchemaVersion: "1.0.0", Sequence: 3},
+			activation: 4,
+			wantErr:    pagination.ErrInvalid,
+		},
+		{
+			name:      "operational failure",
+			captured:  &PageSnapshot{SchemaVersion: "1.0.0", Sequence: 3},
+			lookupErr: failure,
+			wantErr:   failure,
+		},
+		{
+			name:      "integrity failure",
+			captured:  &PageSnapshot{SchemaVersion: "1.0.0", Sequence: 3},
+			lookupErr: postgres.ErrInconsistentState,
+			wantErr:   postgres.ErrInconsistentState,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Resolve caller-controlled state against one snapshot, injecting absence or operational failure when requested.
+			snapshot := &testSnapshot{current: current, releaseErr: test.lookupErr, releases: map[string]model.Release{
+				"1.0.0": {SchemaVersion: "1.0.0", ActivationSequence: test.activation},
+			}}
+			bound, err := ResolvePageSnapshot(t.Context(), snapshot, test.captured)
+
+			// Failed validation publishes no coordinates; successful capture preserves version and ceiling without changing current state.
+			if test.wantErr != nil {
+				require.ErrorIs(t, err, test.wantErr)
+				assert.Empty(t, bound)
+			} else {
+				require.NoError(t, err)
+				want := PageSnapshot{SchemaVersion: current.SchemaVersion, Sequence: current.SnapshotSequence}
+				if test.captured != nil {
+					want = *test.captured
+				}
+				assert.Equal(t, want, bound)
+			}
+			assert.Equal(t, current, snapshot.CurrentState())
+		})
+	}
 }
 
 // ReleasesAt records the requested ceiling and limit and returns configured history or its injected failure.
@@ -185,16 +289,20 @@ func TestListBindsCallerCursorToOriginalSnapshot(t *testing.T) {
 			ActivationSequence: 2,
 			SnapshotSequence:   9,
 		},
-		releases: map[string]model.Release{"2.0.0": {SchemaVersion: "2.0.0"}},
+		releases: map[string]model.Release{
+			"2.0.0": {SchemaVersion: "2.0.0", ActivationSequence: 2},
+			"1.0.0": {SchemaVersion: "1.0.0", ActivationSequence: 1},
+		},
 	}
-	requested := int64(5)
+	requested := PageSnapshot{SchemaVersion: "1.0.0", Sequence: 5}
 
 	// Request a continuation page against the newer current-release state.
 	page, err := New(testReader{snapshot: snapshot}).List(context.Background(), nil, &requested, 100)
 	require.NoError(t, err)
 
 	// Verify both the query and returned paging metadata retain the original ceiling.
-	assert.EqualValues(t, 5, page.Current.SnapshotSequence)
+	assert.Equal(t, requested, page.Snapshot)
+	assert.Equal(t, snapshot.current, page.Current)
 	require.Equal(t, []int64{5}, snapshot.calls)
 }
 

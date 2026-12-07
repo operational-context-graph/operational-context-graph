@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/model"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/pagination"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/storage/postgres"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/artifact"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/manifest"
@@ -142,15 +143,45 @@ func (s *Service) Discovery(ctx context.Context) (Discovery, error) {
 	return result, err
 }
 
-// ReleasePage pairs an activation-ordered page with its current pointer and paging ceiling.
+// ReleasePage pairs an activation-ordered page with request-current metadata and its captured collection snapshot.
 type ReleasePage struct {
-	Current model.CurrentState
-	Items   []model.Release
+	Current  model.CurrentState
+	Snapshot PageSnapshot
+	Items    []model.Release
 }
 
-// List returns one immutable activation-order page. The caller supplies the
-// cursor-bound snapshot ceiling rather than trusting a later current pointer.
-func (s *Service) List(ctx context.Context, before *int64, snapshotSequence *int64, limit int) (ReleasePage, error) {
+// PageSnapshot retains the first page's current version and activation ceiling independently of later request state.
+type PageSnapshot struct {
+	SchemaVersion string
+	Sequence      int64
+}
+
+// ResolvePageSnapshot captures initial state or validates caller-supplied continuation state in the same read snapshot.
+func ResolvePageSnapshot(ctx context.Context, snapshot Snapshot, captured *PageSnapshot) (PageSnapshot, error) {
+	state := snapshot.CurrentState()
+	if captured == nil {
+		return PageSnapshot{SchemaVersion: state.SchemaVersion, Sequence: state.SnapshotSequence}, nil
+	}
+
+	// The current pointer may select an older activation, but its captured version must exist below the ceiling.
+	if !artifact.ValidVersion(captured.SchemaVersion) || captured.Sequence <= 0 || captured.Sequence > state.SnapshotSequence {
+		return PageSnapshot{}, pagination.ErrInvalid
+	}
+	selected, err := snapshot.Release(ctx, captured.SchemaVersion)
+	if errors.Is(err, postgres.ErrNotFound) {
+		return PageSnapshot{}, pagination.ErrInvalid
+	}
+	if err != nil {
+		return PageSnapshot{}, err
+	}
+	if selected.ActivationSequence <= 0 || selected.ActivationSequence > captured.Sequence {
+		return PageSnapshot{}, pagination.ErrInvalid
+	}
+	return *captured, nil
+}
+
+// List returns one immutable activation-order page. Continuations supply the first page's version and activation ceiling.
+func (s *Service) List(ctx context.Context, before *int64, captured *PageSnapshot, limit int) (ReleasePage, error) {
 	var result ReleasePage
 
 	// Resolve current-release visibility and read the page within the same snapshot.
@@ -160,23 +191,22 @@ func (s *Service) List(ctx context.Context, before *int64, snapshotSequence *int
 			return withRequestMetadata(snapshot.CurrentState(), "", err)
 		}
 
-		// Use this snapshot's activation ceiling for an initial page unless the caller supplies a continuation ceiling.
+		// Validate the captured label without replacing request-current response metadata.
 		state := snapshot.CurrentState()
-		ceiling := state.SnapshotSequence
-		if snapshotSequence != nil {
-			// A continuation retains its original ceiling even after newer releases activate.
-			ceiling = *snapshotSequence
-		}
-
-		// Apply the exclusive page position, inclusive activation ceiling, and query limit together.
-		items, err := snapshot.ReleasesAt(readCtx, before, ceiling, limit)
+		bound, err := ResolvePageSnapshot(readCtx, snapshot, captured)
 		if err != nil {
 			return withRequestMetadata(state, "", err)
 		}
 
-		// Return the effective ceiling with the page so subsequent requests can retain the same activation boundary.
-		state.SnapshotSequence = ceiling
+		// Apply the exclusive page position, inclusive activation ceiling, and query limit together.
+		items, err := snapshot.ReleasesAt(readCtx, before, bound.Sequence, limit)
+		if err != nil {
+			return withRequestMetadata(state, "", err)
+		}
+
+		// Keep request-current metadata separate from the captured body label and activation ceiling.
 		result.Current = state
+		result.Snapshot = bound
 		result.Items = items
 		return nil
 	})

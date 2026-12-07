@@ -383,12 +383,17 @@ func TestReleaseCollectionPaginatesControlledSnapshot(t *testing.T) {
 	// Simulate externally supplied later state. The unsigned cursor keeps the
 	// second page bound to the original snapshot ceiling of two.
 	snapshot.releases = append([]model.Release{{SchemaVersion: "3.0.0", ActivationSequence: 3}}, snapshot.releases...)
+	snapshot.current = model.CurrentState{SchemaVersion: "3.0.0", ActivationSequence: 3, SnapshotSequence: 3}
 	response = httptest.NewRecorder()
 	require.NotNil(t, firstPage.NextCursor)
 	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/releases?limit=1&cursor="+*firstPage.NextCursor, nil))
 	require.Equal(t, http.StatusOK, response.Code)
 	assert.Contains(t, response.Body.String(), `"schemaVersion":"1.0.0"`)
-	assert.NotContains(t, response.Body.String(), `"schemaVersion":"3.0.0"`)
+	// Verify the body retains the captured label while the header follows the new request-current pointer.
+	var continued v1.Page[v1.Release]
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &continued))
+	assert.Equal(t, firstPage.SchemaVersion, continued.SchemaVersion)
+	assert.Equal(t, "3.0.0", response.Header().Get("Schema-Version"))
 	assert.Equal(t, http.StatusBadRequest, serveStatus(server, "/v1/releases?unknown=value"))
 	assert.Equal(t, http.StatusBadRequest, serveStatus(server, "/v1/releases?limit=1&limit=2"))
 	assert.Equal(t, http.StatusBadRequest, serveStatus(server, "/v1/releases?limit=0"))
@@ -524,7 +529,7 @@ func TestReleaseValidationErrorsReportNoActiveRelease(t *testing.T) {
 		Sort:     "activation-desc",
 		Filters:  map[string]string{},
 		Last:     "1",
-		Snapshot: "1",
+		Snapshot: "1:1.0.0",
 	})
 	require.NoError(t, err)
 	response := httptest.NewRecorder()
@@ -547,7 +552,7 @@ func TestReleaseCollectionAcceptsCursorAfterElapsedTime(t *testing.T) {
 		Sort:     "activation-desc",
 		Filters:  map[string]string{},
 		Last:     "1",
-		Snapshot: "1",
+		Snapshot: "1:1.0.0",
 	})
 	require.NoError(t, err)
 	response := httptest.NewRecorder()

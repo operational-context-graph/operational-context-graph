@@ -1076,6 +1076,19 @@ func TestLogicalArtifactHistoryPaginatesWithinItsInitialSnapshot(t *testing.T) {
 	require.Len(t, secondBody.Items, 1)
 	assert.Equal(t, "1.0.1", secondBody.Items[0].SchemaVersion)
 	assert.Equal(t, "rev-schema", secondBody.Items[0].ArtifactRevision)
+
+	// Verify snapshot labeling survives pointer advancement and a newly emitted continuation.
+	assert.Equal(t, first.SchemaVersion, secondBody.SchemaVersion)
+	assert.Equal(t, "1.0.3", second.Header().Get("Schema-Version"))
+	require.NotNil(t, secondBody.NextCursor)
+	third := serveArtifactRequest(server, http.MethodGet, "/v1/artifact-kinds/schema/device/history?limit=1&cursor="+url.QueryEscape(*secondBody.NextCursor))
+	require.Equal(t, http.StatusOK, third.Code)
+
+	var thirdBody v1.Page[v1.ArtifactHistoryItem]
+	require.NoError(t, json.Unmarshal(third.Body.Bytes(), &thirdBody))
+	assert.Equal(t, first.SchemaVersion, thirdBody.SchemaVersion)
+	assert.Equal(t, "1.0.3", third.Header().Get("Schema-Version"))
+	assert.Nil(t, thirdBody.NextCursor)
 }
 
 // TestLogicalArtifactHistoryValidationAndPageShapes verifies logical identity validation,
@@ -1189,7 +1202,7 @@ func TestHistoryCursorRejectsInvalidSequences(t *testing.T) {
 					Limit:    1,
 					Sort:     "activation-desc",
 					Last:     "2",
-					Snapshot: "3",
+					Snapshot: "3:1.0.0",
 					Filters:  map[string]string{"kind": "schema", "artifactType": "device"},
 				}
 				if coordinate == "last" {

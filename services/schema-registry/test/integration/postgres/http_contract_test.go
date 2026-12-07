@@ -139,9 +139,10 @@ func (s *runtimePoolSuite) TestCursorSnapshotValidationOverHTTP() {
 	next := registryFixture{version: "1.1.0", previous: &previous, artifacts: initial.artifacts}
 	database, server, client := s.runtimeHTTPServer(initial, next)
 	type continuation struct {
-		path    string
-		payload pagination.Payload
-		mutable bool
+		path     string
+		payload  pagination.Payload
+		mutable  bool
+		baseline networkResult
 	}
 	collections := []continuation{
 		{path: "/v1/releases", mutable: true},
@@ -160,6 +161,10 @@ func (s *runtimePoolSuite) TestCursorSnapshotValidationOverHTTP() {
 		raw, err := base64.RawURLEncoding.DecodeString(*page.NextCursor)
 		require.NoError(t, err)
 		require.NoError(t, json.Unmarshal(raw, &collection.payload))
+		// Save the continuation representation before activation to detect body or validator drift afterward.
+		collection.baseline = requestNetwork(t, client, http.MethodGet,
+			server.URL+collection.path+"?limit=1&cursor="+url.QueryEscape(*page.NextCursor), "")
+		require.Equal(t, http.StatusOK, collection.baseline.status, string(collection.baseline.body))
 	}
 
 	// Advance current state after cursor capture and persist a further release without activating it.
@@ -214,10 +219,32 @@ func (s *runtimePoolSuite) TestCursorSnapshotValidationOverHTTP() {
 			require.NoError(t, json.Unmarshal(response.body, &page))
 			require.Len(t, page.Items, 1)
 			assert.Nil(t, page.NextCursor, "later activation must not enter the captured page")
+			// Body labels remain first-page-bound; response headers describe this request's current pointer.
+			assert.Equal(t, next.version, page.SchemaVersion)
+			assert.Equal(t, later.version, response.header.Get("Schema-Version"))
+			assert.Equal(t, collection.baseline.body, response.body)
+			assert.Equal(t, collection.baseline.header.Get("ETag"), response.header.Get("ETag"))
+
+			// HEAD and conditional GET retain representation validators but expose request-current version headers.
+			target := server.URL + collection.path + "?limit=1&cursor=" + url.QueryEscape(token)
+			for _, request := range []struct {
+				method, tag string
+				status      int
+			}{
+				{http.MethodHead, "", http.StatusOK},
+				{http.MethodGet, collection.baseline.header.Get("ETag"), http.StatusNotModified},
+			} {
+				cached := requestNetwork(t, client, request.method, target, request.tag)
+				assert.Equal(t, request.status, cached.status)
+				assert.Empty(t, cached.body)
+				assert.Equal(t, later.version, cached.header.Get("Schema-Version"))
+				assert.Equal(t, collection.baseline.header.Get("ETag"), cached.header.Get("ETag"))
+				assert.Equal(t, collection.baseline.header.Get("Selected-Schema-Version"), cached.header.Get("Selected-Schema-Version"))
+			}
 			if collection.mutable {
 				// Accept a caller-selected available ceiling without authenticating the token's origin.
 				payload := collection.payload
-				payload.Snapshot = "3"
+				payload.Snapshot = "3:" + later.version
 				token, encodeErr = pagination.New().Encode(payload)
 				require.NoError(t, encodeErr)
 				response = requestNetwork(t, client, http.MethodGet, server.URL+collection.path+"?limit=1&cursor="+url.QueryEscape(token), "")
@@ -225,11 +252,18 @@ func (s *runtimePoolSuite) TestCursorSnapshotValidationOverHTTP() {
 				require.NoError(t, json.Unmarshal(response.body, &page))
 				require.Len(t, page.Items, 1)
 				assert.Nil(t, page.NextCursor)
+				assert.Equal(t, later.version, page.SchemaVersion)
 			}
 
 			// Mutate only the snapshot coordinate, preserving valid resource, filter, limit, sort, and last-position bindings.
 			invalidSnapshots := []string{"garbage", "0", "-1", "4", "9223372036854775808"}
-			if !collection.mutable {
+			if collection.mutable {
+				// Reject malformed, missing, inactive, or above-ceiling versions independently of valid numeric coordinates.
+				invalidSnapshots = append(invalidSnapshots,
+					"2:", "2:garbage", "2:9.9.9", "2:"+inactive.version, "2:"+later.version,
+					"4:"+next.version, "0:"+next.version, "-1:"+next.version, "9223372036854775808:"+next.version,
+				)
+			} else {
 				invalidSnapshots = append(invalidSnapshots, initial.version, later.version, inactive.version, "9.9.9")
 			}
 			for _, invalid := range invalidSnapshots {
@@ -265,7 +299,7 @@ func (s *runtimePoolSuite) TestCursorSnapshotValidationOverHTTP() {
 	for _, collection := range collections[:2] {
 		check(t, collection.path, collection.payload, http.StatusBadRequest, "invalid-cursor")
 		payload := collection.payload
-		payload.Snapshot = "3"
+		payload.Snapshot = "3:" + later.version
 		check(t, collection.path, payload, http.StatusBadRequest, "invalid-cursor")
 	}
 	// Restore fixture state before shared runtime-suite cleanup and prove valid continuations recover.

@@ -844,22 +844,28 @@ func validPayload(value model.ByteDescriptor) bool {
 	return value.Size >= 0 && value.Size <= schemaartifacts.MaxArtifactBytes && int64(len(value.Bytes)) == value.Size && value.Digest == "sha-256:"+hex.EncodeToString(digest[:])
 }
 
+// HistoryPage separates request-current metadata from the collection's captured snapshot.
+type HistoryPage struct {
+	Current  model.CurrentState
+	Snapshot release.PageSnapshot
+	Value    []HistoryItem
+}
+
 // History returns activated logical artifact selections in descending sequence.
 // The final requested item is a pagination sentinel and does not require enrichment.
-func (s *Service) History(ctx context.Context, kind, artifactType string, before, snapshotSequence *int64, limit int) (Result[[]HistoryItem], error) {
-	var result Result[[]HistoryItem]
+func (s *Service) History(ctx context.Context, kind, artifactType string, before *int64, captured *release.PageSnapshot, limit int) (HistoryPage, error) {
+	var result HistoryPage
 
 	// Read activation history under current-release visibility without selecting a particular release.
 	current, err := s.read(ctx, "", func(readCtx context.Context, snapshot release.Snapshot) error {
-		// Reuse a supplied sequence boundary so later pages do not include newer activations.
-		// Otherwise, start from this snapshot's current activation sequence.
-		maximum := snapshot.CurrentState().SnapshotSequence
-		if snapshotSequence != nil {
-			maximum = *snapshotSequence
+		// Validate the first-page label and ceiling inside the history query's read boundary.
+		bound, err := release.ResolvePageSnapshot(readCtx, snapshot, captured)
+		if err != nil {
+			return err
 		}
 
 		// Apply both the page cursor and the stable sequence boundary to the bounded history query.
-		items, err := snapshot.ArtifactHistory(readCtx, kind, artifactType, before, maximum, limit)
+		items, err := snapshot.ArtifactHistory(readCtx, kind, artifactType, before, bound.Sequence, limit)
 		if err != nil {
 			return err
 		}
@@ -883,9 +889,9 @@ func (s *Service) History(ctx context.Context, kind, artifactType string, before
 			history = append(history, entry)
 		}
 
-		// Return the effective sequence boundary so clients can carry it into subsequent page requests.
+		// Return the captured version and ceiling without replacing request-current metadata.
 		result.Current = snapshot.CurrentState()
-		result.Current.SnapshotSequence = maximum
+		result.Snapshot = bound
 		result.Value = history
 		return nil
 	})

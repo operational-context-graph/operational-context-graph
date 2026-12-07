@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -88,7 +89,8 @@ func (s *Server) listReleases(c *gin.Context) {
 		}
 	}
 	// Restore the exclusive last sequence and inclusive activation ceiling from a matching continuation.
-	var before, snapshot *int64
+	var before *int64
+	var snapshot *release.PageSnapshot
 	if token := values.Get("cursor"); token != "" {
 		payload, decodeErr := s.cursors.Decode(
 			token,
@@ -99,12 +101,12 @@ func (s *Server) listReleases(c *gin.Context) {
 			return
 		}
 		last, parseErr := strconv.ParseInt(payload.Last, 10, 64)
-		ceiling, ceilingErr := strconv.ParseInt(payload.Snapshot, 10, 64)
-		if parseErr != nil || ceilingErr != nil || last <= 0 || ceiling <= 0 {
+		captured, snapshotErr := decodePageSnapshot(payload.Snapshot)
+		if parseErr != nil || snapshotErr != nil || last <= 0 {
 			s.writeReleaseValidationError(c, InvalidCursor)
 			return
 		}
-		before, snapshot = &last, &ceiling
+		before, snapshot = &last, captured
 	}
 	// Request a bounded lookahead while retaining the continuation's original snapshot coordinates.
 	page, err := s.releases.List(c.Request.Context(), before, snapshot, limit+1)
@@ -123,7 +125,7 @@ func (s *Server) listReleases(c *gin.Context) {
 			Sort:     "activation-desc",
 			Filters:  map[string]string{},
 			Last:     strconv.FormatInt(item.ActivationSequence, 10),
-			Snapshot: strconv.FormatInt(page.Current.SnapshotSequence, 10),
+			Snapshot: encodePageSnapshot(page.Snapshot),
 		})
 		if encodeErr != nil {
 			s.writeReleaseError(c, postgres.ErrInconsistentState)
@@ -138,11 +140,26 @@ func (s *Server) listReleases(c *gin.Context) {
 		items = append(items, releaseItem(item, false))
 	}
 	s.writeJSON(c, http.StatusOK, page.Current.SchemaVersion, "", v1.Page[v1.Release]{
-		SchemaVersion: page.Current.SchemaVersion,
+		SchemaVersion: page.Snapshot.SchemaVersion,
 		Items:         items,
 		NextCursor:    next,
 		Links:         v1.Links{v1.LinkTypeSelf: "/v1/releases"},
 	})
+}
+
+// decodePageSnapshot restores both mutable collection coordinates; services validate their activated visibility.
+func decodePageSnapshot(value string) (*release.PageSnapshot, error) {
+	sequence, version, ok := strings.Cut(value, ":")
+	ceiling, err := strconv.ParseInt(sequence, 10, 64)
+	if !ok || err != nil || ceiling <= 0 || !artifactmodel.ValidVersion(version) {
+		return nil, pagination.ErrInvalid
+	}
+	return &release.PageSnapshot{SchemaVersion: version, Sequence: ceiling}, nil
+}
+
+// encodePageSnapshot carries the captured version alongside its activation ceiling in the opaque cursor.
+func encodePageSnapshot(value release.PageSnapshot) string {
+	return strconv.FormatInt(value.Sequence, 10) + ":" + value.SchemaVersion
 }
 
 // releaseDescriptor serves selected release metadata, including its authoritative change summary when present.

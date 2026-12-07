@@ -62,7 +62,7 @@ func (s *serviceSnapshot) CurrentRelease(context.Context) (model.Release, error)
 // Release supplies selected-release identity or its injected failure without consulting a database.
 func (s *serviceSnapshot) Release(_ context.Context, version string) (model.Release, error) {
 	// Pair the requested version with an independently controlled selected-release lookup error.
-	return model.Release{SchemaVersion: version}, s.failures["release"]
+	return model.Release{SchemaVersion: version, ActivationSequence: 1}, s.failures["release"]
 }
 
 // ReleaseArtifact finds a fixture selection by kind and logical type, with operation-specific failure injection.
@@ -687,7 +687,8 @@ func TestHistoryBindsSnapshotCeilingAndRejectsMissingHistory(t *testing.T) {
 			ActivationSequence: 1,
 		},
 	}
-	ceiling := int64(7)
+	ceiling := release.PageSnapshot{SchemaVersion: "1.0.0", Sequence: 7}
+	snapshot.current.SnapshotSequence = 9
 
 	// Request history using the explicit ceiling and verify the query and response retain that boundary.
 	result, err := New(snapshot).History(t.Context(), "schema", "source", nil, &ceiling, 2)
@@ -695,8 +696,9 @@ func TestHistoryBindsSnapshotCeilingAndRejectsMissingHistory(t *testing.T) {
 	require.Len(t, result.Value, 1)
 	assert.Equal(t, snapshot.history[0], result.Value[0].ReleaseArtifact)
 	assert.Equal(t, snapshot.artifacts["source-r1"].CreatedUnderSchemaVersion, result.Value[0].CreatedUnderSchemaVersion)
-	assert.Equal(t, ceiling, result.Current.SnapshotSequence)
-	assert.Equal(t, ceiling, snapshot.historyMaximum)
+	assert.Equal(t, ceiling, result.Snapshot)
+	assert.Equal(t, snapshot.current, result.Current)
+	assert.Equal(t, ceiling.Sequence, snapshot.historyMaximum)
 
 	// Remove history and omit the continuation ceiling to exercise initial-page defaults and the not-found response.
 	snapshot.history = nil

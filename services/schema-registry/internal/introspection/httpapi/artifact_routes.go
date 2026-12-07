@@ -188,7 +188,8 @@ func (s *Server) artifactHistory(c *gin.Context) {
 	}
 	// Restore positive activation coordinates and the original ceiling from an unsigned, request-bound cursor.
 	filters := map[string]string{"kind": kind, "artifactType": artifactType}
-	var before, snapshotSequence *int64
+	var before *int64
+	var captured *release.PageSnapshot
 	if token := values.Get("cursor"); token != "" {
 		payload, decodeErr := s.cursors.Decode(
 			token,
@@ -204,15 +205,15 @@ func (s *Server) artifactHistory(c *gin.Context) {
 			return
 		}
 		before = &sequence
-		ceiling, ceilingErr := strconv.ParseInt(payload.Snapshot, 10, 64)
-		if ceilingErr != nil || ceiling <= 0 {
+		var snapshotErr error
+		captured, snapshotErr = decodePageSnapshot(payload.Snapshot)
+		if snapshotErr != nil {
 			s.writeArtifactValidationError(c, InvalidCursor)
 			return
 		}
-		snapshotSequence = &ceiling
 	}
 	// Read within the original activation ceiling even when newer releases now exist.
-	result, err := s.artifacts.History(c.Request.Context(), kind, artifactType, before, snapshotSequence, limit+1)
+	result, err := s.artifacts.History(c.Request.Context(), kind, artifactType, before, captured, limit+1)
 	if err != nil {
 		s.writeArtifactError(c, err, LogicalArtifactNotFound)
 		return
@@ -228,7 +229,7 @@ func (s *Server) artifactHistory(c *gin.Context) {
 			Sort:     "activation-desc",
 			Filters:  filters,
 			Last:     strconv.FormatInt(last.ActivationSequence, 10),
-			Snapshot: strconv.FormatInt(result.Current.SnapshotSequence, 10),
+			Snapshot: encodePageSnapshot(result.Snapshot),
 		})
 		if encodeErr != nil {
 			s.writeArtifactError(c, postgres.ErrInconsistentState, LogicalArtifactNotFound)
@@ -250,9 +251,9 @@ func (s *Server) artifactHistory(c *gin.Context) {
 			},
 		})
 	}
-	// History spans releases, so expose the current snapshot without selecting one release in response headers.
+	// Label the body with its captured version; keep the header request-current without selecting a release.
 	s.writeJSON(c, http.StatusOK, result.Current.SchemaVersion, "", v1.Page[v1.ArtifactHistoryItem]{
-		SchemaVersion: result.Current.SchemaVersion,
+		SchemaVersion: result.Snapshot.SchemaVersion,
 		Items:         responseItems,
 		NextCursor:    next,
 		Links:         v1.Links{v1.LinkTypeSelf: "/v1/artifact-kinds/" + kind + "/" + artifactType + "/history"},
