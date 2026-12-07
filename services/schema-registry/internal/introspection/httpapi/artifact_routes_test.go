@@ -1241,6 +1241,186 @@ func TestHistoryRejectsLateDescriptorFailureWithoutPartialPage(t *testing.T) {
 	assert.NotContains(t, response.Body.String(), "rev-schema")
 }
 
+// TestArtifactResourcesUseOneSnapshot checks history and named-resource representations against one controlled view.
+func TestArtifactResourcesUseOneSnapshot(t *testing.T) {
+	// Exercise complete history, bounded history with continuation, and exact named-resource content.
+	for _, path := range []string{
+		"/v1/artifact-kinds/schema/device/history",
+		"/v1/artifact-kinds/schema/device/history?limit=1",
+		"/v1/artifacts/rev-schema/resources/example",
+	} {
+		t.Run(path, func(t *testing.T) {
+			assertResourceUsesOneSnapshot(t, path)
+		})
+	}
+}
+
+// TestArtifactResourceErrorsUseOneSnapshot preserves first-view failures without exposing partial success fields.
+func TestArtifactResourceErrorsUseOneSnapshot(t *testing.T) {
+	// Pair each history or resource failure with a healthy later view that must not influence the response.
+	for _, test := range []resourceSnapshotErrorCase{
+		{"history item failure", "/v1/artifact-kinds/schema/device/history", "inconsistent-registry-state", http.StatusInternalServerError,
+			func(s *artifactTestSnapshot) { s.artifactErr = postgres.ErrInconsistentState }},
+		{"missing owner", "/v1/artifacts/rev-schema/resources/example", "artifact-not-found", http.StatusNotFound,
+			func(s *artifactTestSnapshot) { delete(s.artifacts, "rev-schema") }},
+		{"missing resource", "/v1/artifacts/rev-schema/resources/example", "resource-not-found", http.StatusNotFound,
+			func(s *artifactTestSnapshot) { s.resources["rev-schema"] = nil }},
+		{"resource failure", "/v1/artifacts/rev-schema/resources/example", "inconsistent-registry-state", http.StatusInternalServerError,
+			func(s *artifactTestSnapshot) { s.resourceErr = postgres.ErrInconsistentState }},
+		{"wrong resource owner", "/v1/artifacts/rev-schema/resources/example", "inconsistent-registry-state", http.StatusInternalServerError,
+			func(s *artifactTestSnapshot) { s.resources["rev-schema"][0].ArtifactRevision = "other" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assertResourceErrorUsesOneSnapshot(t, test)
+		})
+	}
+}
+
+// resourceSnapshotReader exposes a different database view if one request opens another read boundary.
+type resourceSnapshotReader struct {
+	first, later release.Snapshot
+	calls        int
+}
+
+// Read counts callbacks and keeps each supplied snapshot fixed throughout its callback.
+func (r *resourceSnapshotReader) Read(ctx context.Context, fn func(context.Context, release.Snapshot) error) error {
+	// Select the view before entering the callback; sequential tests reset the counter between requests.
+	r.calls++
+	if r.calls == 1 {
+		return fn(ctx, r.first)
+	}
+	return fn(ctx, r.later)
+}
+
+// resourceSnapshotFixture adds a reused revision across two activated history entries.
+func resourceSnapshotFixture() *artifactTestSnapshot {
+	// Keep immutable content shared across releases while exposing a bounded, descending history page.
+	fixture := artifactFixture()
+	fixture.current = model.CurrentState{SchemaVersion: "2.0.0", ActivationSequence: 2, SnapshotSequence: 2}
+	fixture.releases["2.0.0"] = model.Release{SchemaVersion: "2.0.0", ActivationSequence: 2}
+	fixture.history = []model.ReleaseArtifact{
+		{SchemaVersion: "2.0.0", Kind: "schema", ArtifactType: "device", ArtifactRevision: "rev-schema", ActivationSequence: 2},
+		{SchemaVersion: "1.0.0", Kind: "schema", ArtifactType: "device", ArtifactRevision: "rev-schema", ActivationSequence: 1},
+	}
+	return fixture
+}
+
+// assertResourceUsesOneSnapshot checks bodies, headers, pagination, and validators against one controlled view.
+func assertResourceUsesOneSnapshot(t *testing.T, path string) {
+	t.Helper()
+	// Capture the expected representation from one fixed view before introducing a conflicting later view.
+	first, later := resourceSnapshotFixture(), resourceSnapshotFixture()
+	baseline := serveArtifactRequest(artifactTestServer(first), http.MethodGet, path)
+	require.Equal(t, http.StatusOK, baseline.Code, baseline.Body.String())
+	later.current = model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1}
+	later.artifactErr = postgres.ErrInconsistentState
+	later.resourceErr = postgres.ErrInconsistentState
+	reader := &resourceSnapshotReader{first: first, later: later}
+	server := artifactTestServer(first)
+	server.artifacts, server.releases = artifact.New(reader), release.New(reader)
+
+	// Exercise ordinary GET, conditional GET, and HEAD through the same complete resource assembly path.
+	for _, method := range []string{http.MethodGet, "conditional", http.MethodHead} {
+		t.Run(method, func(t *testing.T) {
+			reader.calls = 0
+			verb := method
+			if method == "conditional" {
+				verb = http.MethodGet
+			}
+			request := httptest.NewRequest(verb, path, nil)
+			if method == "conditional" {
+				request.Header.Set("If-None-Match", baseline.Header().Get("ETag"))
+			}
+			response := httptest.NewRecorder()
+			server.Handler().ServeHTTP(response, request)
+
+			// Require one callback and representation metadata derived entirely from the first view.
+			assert.Equal(t, 1, reader.calls, "one read boundary per HTTP resource")
+			status := http.StatusOK
+			if method == "conditional" {
+				status = http.StatusNotModified
+			}
+			require.Equal(t, status, response.Code, response.Body.String())
+			for _, header := range []string{
+				"Schema-Version",
+				"Selected-Schema-Version",
+				"ETag",
+				"Artifact-Revision",
+				"Artifact-Digest",
+				"Resource-Name",
+			} {
+				assert.Equal(t, baseline.Header().Get(header), response.Header().Get(header), header)
+			}
+			if method == http.MethodGet {
+				assert.Equal(t, baseline.Body.String(), response.Body.String())
+			} else {
+				assert.Empty(t, response.Body.String())
+			}
+		})
+	}
+
+	// Follow the history continuation and independently require one snapshot for the remaining page.
+	if path == "/v1/artifact-kinds/schema/device/history?limit=1" {
+		var page v1.Page[v1.ArtifactHistoryItem]
+		require.NoError(t, json.Unmarshal(baseline.Body.Bytes(), &page))
+		require.NotNil(t, page.NextCursor)
+		reader.calls = 0
+		response := serveArtifactRequest(server, http.MethodGet, path+"&cursor="+*page.NextCursor)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Equal(t, 1, reader.calls)
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+		require.Len(t, page.Items, 1)
+		assert.Equal(t, "1.0.0", page.Items[0].CreatedUnderSchemaVersion)
+		assert.Nil(t, page.NextCursor)
+	}
+}
+
+// resourceSnapshotErrorCase describes a first-view failure shared by artifact and schema route regressions.
+type resourceSnapshotErrorCase struct {
+	name, path, code string
+	status           int
+	mutate           func(*artifactTestSnapshot)
+}
+
+// assertResourceErrorUsesOneSnapshot preserves first-view errors and resolved headers without partial success fields.
+func assertResourceErrorUsesOneSnapshot(t *testing.T, test resourceSnapshotErrorCase) {
+	t.Helper()
+	// Introduce a first-view failure while leaving every later view healthy.
+	first, later := resourceSnapshotFixture(), resourceSnapshotFixture()
+	test.mutate(first)
+	reader := &resourceSnapshotReader{first: first, later: later}
+	server := artifactTestServer(first)
+	server.artifacts, server.releases = artifact.New(reader), release.New(reader)
+
+	// Both GET and HEAD must reject first-view evidence, even when a conditional validator is supplied.
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		reader.calls = 0
+		request := httptest.NewRequest(method, test.path, nil)
+		request.Header.Set("If-None-Match", "*")
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+
+		// Verify stable error classification, resolved versions, and absence of success validators or partial bodies.
+		assert.Equal(t, 1, reader.calls)
+		assert.Equal(t, test.status, response.Code)
+		assert.Equal(t, "2.0.0", response.Header().Get("Schema-Version"))
+		if test.path == "/v1/releases/1.0.0/schemas/device/stores" {
+			assert.Equal(t, "1.0.0", response.Header().Get("Selected-Schema-Version"))
+		} else {
+			assert.Empty(t, response.Header().Get("Selected-Schema-Version"))
+		}
+		assert.Empty(t, response.Header().Get("ETag"))
+		assert.Empty(t, response.Header().Get("Artifact-Revision"))
+		if method == http.MethodGet {
+			assert.Contains(t, response.Body.String(), `"code":"`+test.code+`"`)
+			assert.NotContains(t, response.Body.String(), `"items"`)
+			assert.NotContains(t, response.Body.String(), `"stores"`)
+		} else {
+			assert.Empty(t, response.Body.String())
+		}
+	}
+}
+
 // artifactFixture creates visible release selections spanning schemas, contexts, mappings,
 // resources, dependencies, and historical revision reuse.
 func artifactFixture() *artifactTestSnapshot {

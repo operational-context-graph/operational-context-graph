@@ -26,6 +26,9 @@ type Service struct{ reader release.Reader }
 // ErrReleaseNotFound distinguishes an invisible selected release from a missing artifact.
 var ErrReleaseNotFound = errors.New("selected release not found")
 
+// ErrArtifactNotFound distinguishes an invisible resource owner from a missing named resource.
+var ErrArtifactNotFound = errors.New("owning artifact not found")
+
 // New creates an artifact-discovery service.
 func New(reader release.Reader) *Service {
 	// Retain the reader for request-scoped snapshots; construction performs no reads.
@@ -52,18 +55,31 @@ type SchemaPackage struct {
 	Contexts []model.Descriptor
 }
 
-// SchemaStores resolves logical store assignments for one selected schema.
-func (s *Service) SchemaStores(ctx context.Context, version, artifactType string) (Result[[]model.StorageEntry], error) {
-	var result Result[[]model.StorageEntry]
+// SchemaStoreAssignments contains schema identity and placements from the same snapshot.
+type SchemaStoreAssignments struct {
+	Schema model.Artifact
+	Stores []model.StorageEntry
+}
+
+// HistoryItem combines an activated selection with its immutable creation version.
+type HistoryItem struct {
+	model.ReleaseArtifact
+	CreatedUnderSchemaVersion string
+}
+
+// SchemaStores resolves schema metadata and logical store assignments within one snapshot.
+func (s *Service) SchemaStores(ctx context.Context, version, artifactType string) (Result[SchemaStoreAssignments], error) {
+	var result Result[SchemaStoreAssignments]
 
 	// Resolve release metadata and read the schema and store assignments within one snapshot.
 	// This keeps the response consistent if the current release changes during the request.
 	current, err := s.read(ctx, version, func(readCtx context.Context, snapshot release.Snapshot) error {
 		// Resolve the schema first to distinguish a missing schema from one without store assignments.
-		schema, err := snapshot.ReleaseArtifact(readCtx, version, "schema", artifactType)
+		descriptor, err := loadDescriptor(readCtx, snapshot, version, "schema", artifactType)
 		if err != nil {
 			return err
 		}
+		schema := descriptor.Artifact
 
 		// The schema class determines whether store assignments are required or forbidden.
 		// A missing class indicates inconsistent stored metadata.
@@ -90,7 +106,7 @@ func (s *Service) SchemaStores(ctx context.Context, version, artifactType string
 
 		// Return assignments in deterministic store-name order, independent of storage retrieval order.
 		sort.Slice(entries, func(first, second int) bool { return entries[first].Store < entries[second].Store })
-		result.Value = entries
+		result.Value = SchemaStoreAssignments{Schema: schema, Stores: entries}
 
 		return nil
 	})
@@ -829,8 +845,9 @@ func validPayload(value model.ByteDescriptor) bool {
 }
 
 // History returns activated logical artifact selections in descending sequence.
-func (s *Service) History(ctx context.Context, kind, artifactType string, before, snapshotSequence *int64, limit int) (Result[[]model.ReleaseArtifact], error) {
-	var result Result[[]model.ReleaseArtifact]
+// The final requested item is a pagination sentinel and does not require enrichment.
+func (s *Service) History(ctx context.Context, kind, artifactType string, before, snapshotSequence *int64, limit int) (Result[[]HistoryItem], error) {
+	var result Result[[]HistoryItem]
 
 	// Read activation history under current-release visibility without selecting a particular release.
 	current, err := s.read(ctx, "", func(readCtx context.Context, snapshot release.Snapshot) error {
@@ -852,10 +869,24 @@ func (s *Service) History(ctx context.Context, kind, artifactType string, before
 			return postgres.ErrNotFound
 		}
 
+		// Resolve every returned item's metadata before publishing the page; leave the lookahead unenriched.
+		history := make([]HistoryItem, 0, len(items))
+		for index, item := range items {
+			entry := HistoryItem{ReleaseArtifact: item}
+			if index < limit-1 {
+				value, err := snapshot.Artifact(readCtx, item.ArtifactRevision)
+				if err != nil {
+					return err
+				}
+				entry.CreatedUnderSchemaVersion = value.CreatedUnderSchemaVersion
+			}
+			history = append(history, entry)
+		}
+
 		// Return the effective sequence boundary so clients can carry it into subsequent page requests.
 		result.Current = snapshot.CurrentState()
 		result.Current.SnapshotSequence = maximum
-		result.Value = items
+		result.Value = history
 		return nil
 	})
 
@@ -891,8 +922,18 @@ func (s *Service) GetResource(ctx context.Context, revision, name string) (Resul
 
 	// Resolve the named resource under its owning revision using the snapshot's activated-visibility rules.
 	current, err := s.read(ctx, "", func(readCtx context.Context, snapshot release.Snapshot) error {
+		// Check owner visibility before resource lookup while retaining distinct not-found classifications.
+		if _, err := snapshot.Artifact(readCtx, revision); err != nil {
+			if errors.Is(err, postgres.ErrNotFound) {
+				return fmt.Errorf("%w: %w", ErrArtifactNotFound, err)
+			}
+			return err
+		}
 		value, err := snapshot.Resource(readCtx, revision, name)
 		if err != nil {
+			return err
+		}
+		if err := EnsureResourceOwner(value, revision); err != nil {
 			return err
 		}
 		result.Value = value

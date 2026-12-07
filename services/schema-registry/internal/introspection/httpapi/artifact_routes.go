@@ -238,17 +238,12 @@ func (s *Server) artifactHistory(c *gin.Context) {
 		items = items[:limit]
 	}
 	responseItems := make([]v1.ArtifactHistoryItem, 0, len(items))
-	// Resolve all item metadata before writing; a late lookup failure must not publish a partial page.
+	// Project metadata already assembled inside the history page's single service snapshot.
 	for _, item := range items {
-		descriptorResult, descriptorErr := s.artifacts.GetArtifact(c.Request.Context(), item.ArtifactRevision)
-		if descriptorErr != nil {
-			s.writeArtifactError(c, descriptorErr, LogicalArtifactNotFound)
-			return
-		}
 		responseItems = append(responseItems, v1.ArtifactHistoryItem{
 			SchemaVersion:             item.SchemaVersion,
 			ArtifactRevision:          item.ArtifactRevision,
-			CreatedUnderSchemaVersion: descriptorResult.Value.CreatedUnderSchemaVersion,
+			CreatedUnderSchemaVersion: item.CreatedUnderSchemaVersion,
 			Links: v1.Links{
 				v1.LinkTypeArtifact: "/v1/releases/" + item.SchemaVersion + "/artifacts/" + kind + "/" + artifactType,
 				v1.LinkTypeMetadata: "/v1/artifacts/" + item.ArtifactRevision + "/metadata",
@@ -333,18 +328,9 @@ func (s *Server) artifactResource(c *gin.Context) {
 		s.writeArtifactValidationError(c, InvalidRequest)
 		return
 	}
-	if _, err := s.artifacts.GetArtifact(c.Request.Context(), revision); err != nil {
-		s.writeArtifactError(c, err, ArtifactNotFound)
-		return
-	}
-	// Resolve named content only after owner visibility succeeds, retaining the resource-specific absence code.
+	// Resolve owner visibility, named content, and ownership inside one service snapshot.
 	value, err := s.artifacts.GetResource(c.Request.Context(), revision, name)
 	if err != nil {
-		s.writeArtifactError(c, err, ResourceNotFound)
-		return
-	}
-	// Reject cross-artifact resource evidence before publishing identity headers or content.
-	if err := artifact.EnsureResourceOwner(value.Value, revision); err != nil {
 		s.writeArtifactError(c, err, ResourceNotFound)
 		return
 	}
@@ -488,6 +474,8 @@ func (s *Server) writeArtifactError(c *gin.Context, err error, notFound ErrorCod
 	switch {
 	case errors.Is(err, artifact.ErrReleaseNotFound):
 		code = ReleaseNotFound
+	case errors.Is(err, artifact.ErrArtifactNotFound):
+		code = ArtifactNotFound
 	case errors.Is(err, postgres.ErrNotFound):
 		code = notFound
 	case errors.Is(err, postgres.ErrInconsistentState):

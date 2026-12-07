@@ -518,6 +518,38 @@ func TestSchemaStoresSupportSourceRecordsAndSeveralSortedStores(t *testing.T) {
 	assert.Contains(t, response.Body.String(), `"stores":[]`)
 }
 
+// TestSchemaStoresUseOneSnapshot checks schema identity, placements, and validators against one controlled view.
+func TestSchemaStoresUseOneSnapshot(t *testing.T) {
+	// Compare GET, conditional GET, and HEAD against a fixed baseline while a later snapshot contains conflicting evidence.
+	assertResourceUsesOneSnapshot(t, "/v1/releases/1.0.0/schemas/device/stores")
+}
+
+// TestSchemaStoreErrorsUseOneSnapshot preserves first-view descriptor and placement failures with resolved version headers.
+func TestSchemaStoreErrorsUseOneSnapshot(t *testing.T) {
+	// Keep later views healthy so an extra read would conceal the descriptor or placement failure under test.
+	for _, test := range []resourceSnapshotErrorCase{
+		{
+			"store failure",
+			"/v1/releases/1.0.0/schemas/device/stores",
+			"inconsistent-registry-state",
+			http.StatusInternalServerError,
+			func(s *artifactTestSnapshot) { s.stores["1.0.0\x00device"] = nil },
+		},
+		{
+			"store descriptor failure",
+			"/v1/releases/1.0.0/schemas/device/stores",
+			"inconsistent-registry-state",
+			http.StatusInternalServerError,
+			func(s *artifactTestSnapshot) { s.dependencyErr = postgres.ErrInconsistentState },
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Require one snapshot, stable error classification, and no success validators or partial store body.
+			assertResourceErrorUsesOneSnapshot(t, test)
+		})
+	}
+}
+
 // TestSchemaStoresAbsentAndConcurrentCallers verifies absent schema classification and stable placement metadata for simultaneous callers.
 func TestSchemaStoresAbsentAndConcurrentCallers(t *testing.T) {
 	// Missing selected schemas return schema-not-in-release rather than an empty store assignment.

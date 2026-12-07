@@ -571,13 +571,7 @@ func (s *Server) schemaStores(c *gin.Context) {
 		s.writeArtifactValidationError(c, InvalidRequest)
 		return
 	}
-	metadata, err := s.artifacts.ReleaseDescriptor(c.Request.Context(), version, "schema", artifactType)
-	if err != nil {
-		s.writeArtifactError(c, err, SchemaNotInRelease)
-		return
-	}
-
-	// Load verified logical placements separately from the descriptor used to identify the selected schema.
+	// Load verified schema identity and logical placements together inside one service snapshot.
 	value, err := s.artifacts.SchemaStores(c.Request.Context(), version, artifactType)
 	if err != nil {
 		s.writeArtifactError(c, err, SchemaNotInRelease)
@@ -585,16 +579,16 @@ func (s *Server) schemaStores(c *gin.Context) {
 	}
 
 	// Preserve an explicit empty store array for source records and expose only logical store names.
-	stores := make([]manifestmodel.Store, 0, len(value.Value))
-	for _, entry := range value.Value {
+	stores := make([]manifestmodel.Store, 0, len(value.Value.Stores))
+	for _, entry := range value.Value.Stores {
 		stores = append(stores, manifestmodel.Store(entry.Store))
 	}
 	s.writeJSON(c, http.StatusOK, value.Current.SchemaVersion, version, v1.SchemaStores{
 		SchemaVersion: version,
 		Schema: v1.SchemaStoreSchema{
 			ArtifactType:     artifactType,
-			ArtifactRevision: metadata.Value.Artifact.Revision,
-			SchemaClass:      artifactmodel.SchemaClass(*metadata.Value.Artifact.SchemaClass),
+			ArtifactRevision: value.Value.Schema.Revision,
+			SchemaClass:      artifactmodel.SchemaClass(*value.Value.Schema.SchemaClass),
 		},
 		Stores: stores,
 		Links: v1.Links{

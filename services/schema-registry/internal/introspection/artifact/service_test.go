@@ -692,7 +692,9 @@ func TestHistoryBindsSnapshotCeilingAndRejectsMissingHistory(t *testing.T) {
 	// Request history using the explicit ceiling and verify the query and response retain that boundary.
 	result, err := New(snapshot).History(t.Context(), "schema", "source", nil, &ceiling, 2)
 	require.NoError(t, err)
-	assert.Equal(t, snapshot.history, result.Value)
+	require.Len(t, result.Value, 1)
+	assert.Equal(t, snapshot.history[0], result.Value[0].ReleaseArtifact)
+	assert.Equal(t, snapshot.artifacts["source-r1"].CreatedUnderSchemaVersion, result.Value[0].CreatedUnderSchemaVersion)
 	assert.Equal(t, ceiling, result.Current.SnapshotSequence)
 	assert.Equal(t, ceiling, snapshot.historyMaximum)
 
@@ -701,6 +703,43 @@ func TestHistoryBindsSnapshotCeilingAndRejectsMissingHistory(t *testing.T) {
 	_, err = New(snapshot).History(t.Context(), "schema", "source", nil, nil, 2)
 	require.ErrorIs(t, err, postgres.ErrNotFound)
 	assert.Equal(t, snapshot.current.SnapshotSequence, snapshot.historyMaximum)
+}
+
+// TestHistoryEnrichesOnlyReturnedItems checks atomic enrichment without resolving the pagination sentinel.
+func TestHistoryEnrichesOnlyReturnedItems(t *testing.T) {
+	// Give two returned selections distinct creation versions and an unreachable lookahead revision.
+	snapshot := newServiceSnapshot()
+	for revision, version := range map[string]string{"source-r1": "1.0.0", "source-r2": "2.0.0"} {
+		value := snapshot.artifacts["source-r1"]
+		value.Revision, value.CreatedUnderSchemaVersion = revision, version
+		snapshot.artifacts[revision] = value
+	}
+	snapshot.history = []model.ReleaseArtifact{
+		{SchemaVersion: "2.0.0", ArtifactRevision: "source-r2", ActivationSequence: 3},
+		{SchemaVersion: "1.0.0", ArtifactRevision: "source-r1", ActivationSequence: 2},
+		{SchemaVersion: "0.1.0", ArtifactRevision: "unreachable-sentinel", ActivationSequence: 1},
+	}
+
+	// Assemble two response items plus lookahead, then verify every returned creation version uses one snapshot.
+	result, err := New(snapshot).History(t.Context(), "schema", "source", nil, nil, 3)
+	require.NoError(t, err)
+	require.Len(t, result.Value, 3)
+	assert.Equal(t, 1, snapshot.reads)
+	assert.Equal(t, "2.0.0", result.Value[0].CreatedUnderSchemaVersion)
+	assert.Equal(t, "1.0.0", result.Value[1].CreatedUnderSchemaVersion)
+	assert.Equal(t, snapshot.history[2], result.Value[2].ReleaseArtifact)
+	assert.Empty(t, result.Value[2].CreatedUnderSchemaVersion)
+
+	// Fail enrichment after the first item succeeds and require an empty result with the original error metadata.
+	snapshot.failures["revision/source-r1"] = postgres.ErrInconsistentState
+	result, err = New(snapshot).History(t.Context(), "schema", "source", nil, nil, 3)
+	require.ErrorIs(t, err, postgres.ErrInconsistentState)
+	assert.Nil(t, result.Value)
+	assert.Equal(t, 2, snapshot.reads)
+	current, selected, ok := release.RequestMetadata(err)
+	require.True(t, ok)
+	assert.Equal(t, snapshot.current, current)
+	assert.Empty(t, selected)
 }
 
 // TestArtifactOperationsPropagateLateFailures verifies each descriptor, collection,
