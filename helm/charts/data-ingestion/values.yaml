@@ -7,7 +7,7 @@ fullnameOverride: ""
 image:
   repository: ghcr.io/operational-context-graph/data-ingestion
   tag: "0.0.1"
-  digest: ""
+  digest: "sha256:d77bb053c53e194e54e63fa912b533e58f143f648abfc4ad99e10181c2ea2719"
   pullPolicy: IfNotPresent
 
 # Container ports
