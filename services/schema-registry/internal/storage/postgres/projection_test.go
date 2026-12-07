@@ -222,8 +222,8 @@ func TestMappingProjectionRejectsInconsistentBindings(t *testing.T) {
 	}
 }
 
-// TestDirectProjectionRows verifies projection integrity and normalizes prefix-related identifiers without separate evidence queries.
-func TestDirectProjectionRows(t *testing.T) {
+// TestVerifyProjectionRows verifies indexed rows against authoritative manifest content.
+func TestVerifyProjectionRows(t *testing.T) {
 	// Cover valid empty and populated families alongside missing, duplicate, altered, and unexpected indexed rows.
 	t.Parallel()
 	for _, test := range []struct {
@@ -290,114 +290,120 @@ func TestDirectProjectionRows(t *testing.T) {
 			require.True(t, rows.closed)
 		})
 	}
+}
 
-	// Exercise encoded ordering independently across every collection family, including descriptor-backed mapping rows.
-	t.Run("prefix-related identifiers", func(t *testing.T) {
-		for _, family := range []model.ProjectionFamily{
-			model.ProjectionArtifact,
-			model.ProjectionResource,
-			model.ProjectionDependency,
-			model.ProjectionBinding,
-			model.ProjectionURI,
-			model.ProjectionStorage,
-			model.ProjectionSourceMapping,
-		} {
-			t.Run(string(family), func(t *testing.T) {
-				// Arrange a transaction that returns rows in SQL tuple order rather than encoded comparison order.
-				tx := new(queryTestTx)
-				tx.Test(t)
-				query, err := projectionQuery(family)
-				require.NoError(t, err)
-				// SQL tuple order differs from encoded order when one field prefixes another.
-				short := []string{"a", "", "", "", "", "", "", "", "", "", ""}
-				long := append([]string(nil), short...)
-				long[0] = "aa"
-				values := [][]any{{projectionRow(short...)}, {projectionRow(long...)}}
-				if family == model.ProjectionSourceMapping {
-					// Mapping queries return field arrays; other queries return already encoded rows.
-					values = [][]any{{short}, {long}}
-				}
-				rows := &queryTestRows{values: values}
-				tx.On("Query", mock.Anything, query, []any{"1.0.0"}).Return(rows, nil).Once()
+// TestProjectionRowsNormalizesPrefixIdentifiers verifies encoded ordering across collection families.
+func TestProjectionRowsNormalizesPrefixIdentifiers(t *testing.T) {
+	t.Parallel()
+	for _, family := range []model.ProjectionFamily{
+		model.ProjectionArtifact,
+		model.ProjectionResource,
+		model.ProjectionDependency,
+		model.ProjectionBinding,
+		model.ProjectionURI,
+		model.ProjectionStorage,
+		model.ProjectionSourceMapping,
+	} {
+		t.Run(string(family), func(t *testing.T) {
+			// Arrange a transaction that returns rows in SQL tuple order rather than encoded comparison order.
+			tx := new(queryTestTx)
+			tx.Test(t)
+			query, err := projectionQuery(family)
+			require.NoError(t, err)
+			// SQL tuple order differs from encoded order when one field prefixes another.
+			short := []string{"a", "", "", "", "", "", "", "", "", "", ""}
+			long := append([]string(nil), short...)
+			long[0] = "aa"
+			values := [][]any{{projectionRow(short...)}, {projectionRow(long...)}}
+			if family == model.ProjectionSourceMapping {
+				// Mapping queries return field arrays; other queries return already encoded rows.
+				values = [][]any{{short}, {long}}
+			}
+			rows := &queryTestRows{values: values}
+			tx.On("Query", mock.Anything, query, []any{"1.0.0"}).Return(rows, nil).Once()
 
-				// Read through production normalization and require the same order used by authoritative projection rows.
-				actual, err := projectionRows(t.Context(), tx, "1.0.0", family)
-				require.NoError(t, err)
-				require.Equal(t, []string{projectionRow(long...), projectionRow(short...)}, actual)
-				// Confirm normalization consumes the expected query and closes its cursor.
-				require.True(t, rows.closed)
-				tx.AssertExpectations(t)
-			})
-		}
-	})
+			// Read through production normalization and require the same order used by authoritative projection rows.
+			actual, err := projectionRows(t.Context(), tx, "1.0.0", family)
+			require.NoError(t, err)
+			require.Equal(t, []string{projectionRow(long...), projectionRow(short...)}, actual)
+			// Confirm normalization consumes the expected query and closes its cursor.
+			require.True(t, rows.closed)
+			tx.AssertExpectations(t)
+		})
+	}
+}
 
-	// Exercise the immutable entry point, not just direct release-family verification.
-	t.Run("immutable artifact", func(t *testing.T) {
-		for _, phase := range []string{"valid", "metadata drift", "missing selection", "selection query failure", "payload drift"} {
-			t.Run(phase, func(t *testing.T) {
-				// Arrange visible content from the initial manifest, with independent metadata and payload mutations.
-				tx := new(queryTestTx)
-				tx.Test(t)
-				payload := []byte("true")
-				schemaClass := "entity-type"
-				mediaType := "application/schema+json"
-				if phase == "metadata drift" {
-					mediaType = "application/json"
-				}
-				digest := manifestDigest(payload)
-				if phase == "payload drift" {
-					// Keep the stored digest and size unchanged while altering bytes independently.
-					payload = []byte("fals")
-				}
-				tx.On("QueryRow", mock.Anything, sqlContains("SELECT a.artifact_revision"), []any{"rev-1"}).Return(valueRow(
-					"rev-1", "schema", "device", "1.0.0", &schemaClass, nil,
-					"https://registry.example.test/v1/resources/schema/device/rev-1",
-					mediaType, digest, int64(4), payload, nil,
-				)).Once()
+// TestArtifactVerifiesImmutableContent verifies artifact metadata, activated selections, and exact payload bytes.
+func TestArtifactVerifiesImmutableContent(t *testing.T) {
+	t.Parallel()
+	selectionErr := errors.New("selection query failed")
+	for _, test := range []struct {
+		name             string
+		metadataDrift    bool
+		payloadDrift     bool
+		missingSelection bool
+		selectionErr     error
+		want             error
+	}{
+		{name: "valid"},
+		{name: "metadata drift", metadataDrift: true, want: ErrInconsistentState},
+		{name: "missing selection", missingSelection: true, want: ErrNotFound},
+		{name: "selection query failure", selectionErr: selectionErr, want: selectionErr},
+		{name: "payload drift", payloadDrift: true, want: ErrInconsistentState},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Arrange visible content from the initial manifest, with independent metadata and payload mutations.
+			tx := new(queryTestTx)
+			tx.Test(t)
+			payload := []byte("true")
+			schemaClass := "entity-type"
+			mediaType := "application/schema+json"
+			if test.metadataDrift {
+				mediaType = "application/json"
+			}
+			digest := manifestDigest(payload)
+			if test.payloadDrift {
+				// Keep the stored digest and size unchanged while altering bytes independently.
+				payload = []byte("fals")
+			}
+			tx.On("QueryRow", mock.Anything, sqlContains("SELECT a.artifact_revision"), []any{"rev-1"}).Return(valueRow(
+				"rev-1", "schema", "device", "1.0.0", &schemaClass, nil,
+				"https://registry.example.test/v1/resources/schema/device/rev-1",
+				mediaType, digest, int64(4), payload, nil,
+			)).Once()
 
-				// Discover activated selections before checking the artifact family against manifest authority.
-				selections := &queryTestRows{values: [][]any{{"1.0.0"}}}
-				var selectionErr error
-				var want error
-				switch phase {
-				case "missing selection":
-					selections.values = nil
-					want = ErrNotFound
-				case "selection query failure":
-					selectionErr = errors.New("selection query failed")
-					want = selectionErr
-				default:
-					rows := expectVerifiedProjection(t, tx, model.ProjectionArtifact)
-					switch phase {
-					case "metadata drift":
-						// Metadata disagreement must fail even when exact-byte integrity remains valid.
-						fields := strings.Split(rows.values[0][0].(string), ":")
-						fields[7] = hex.EncodeToString([]byte(mediaType))
-						rows.values[0][0] = strings.Join(fields, ":")
-						want = ErrInconsistentState
-					case "payload drift":
-						want = ErrInconsistentState
-					}
+			// Discover activated selections before checking the artifact family against manifest authority.
+			selections := &queryTestRows{values: [][]any{{"1.0.0"}}}
+			if test.missingSelection {
+				selections.values = nil
+			}
+			if !test.missingSelection && test.selectionErr == nil {
+				rows := expectVerifiedProjection(t, tx, model.ProjectionArtifact)
+				if test.metadataDrift {
+					// Metadata disagreement must fail even when exact-byte integrity remains valid.
+					fields := strings.Split(rows.values[0][0].(string), ":")
+					fields[7] = hex.EncodeToString([]byte(mediaType))
+					rows.values[0][0] = strings.Join(fields, ":")
 				}
-				tx.On("Query", mock.Anything, sqlContains("SELECT DISTINCT selection.schema_version"), []any{"rev-1"}).Return(selections, selectionErr).Once()
+			}
+			tx.On("Query", mock.Anything, sqlContains("SELECT DISTINCT selection.schema_version"), []any{"rev-1"}).Return(selections, test.selectionErr).Once()
 
-				// Require complete failure without leaked content, or exact content after successful verification.
-				value, err := (&Snapshot{tx: tx}).Artifact(t.Context(), "rev-1")
-				require.ErrorIs(t, err, want)
-				if want != nil {
-					require.Empty(t, value)
-				} else {
-					require.Equal(t, payload, value.Payload.Bytes)
-					require.Equal(t, "rev-1", value.Revision)
-				}
-				// Verify selection cursor cleanup and complete use of the arranged database phases.
-				if selectionErr == nil {
-					require.True(t, selections.closed)
-				}
-				tx.AssertExpectations(t)
-			})
-		}
-	})
+			// Require complete failure without leaked content, or exact content after successful verification.
+			value, err := (&Snapshot{tx: tx}).Artifact(t.Context(), "rev-1")
+			require.ErrorIs(t, err, test.want)
+			if test.want != nil {
+				require.Empty(t, value)
+			} else {
+				require.Equal(t, payload, value.Payload.Bytes)
+				require.Equal(t, "rev-1", value.Revision)
+			}
+			// Verify selection cursor cleanup and complete use of the arranged database phases.
+			if test.selectionErr == nil {
+				require.True(t, selections.closed)
+			}
+			tx.AssertExpectations(t)
+		})
+	}
 }
 
 // TestDirectProjectionRejectsWriterFingerprint verifies producer metadata cannot authorize rows that disagree with the manifest.
