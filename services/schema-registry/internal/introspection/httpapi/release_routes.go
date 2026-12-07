@@ -404,12 +404,8 @@ func (s *Server) writeReleaseValidationError(c *gin.Context, code ErrorCode) {
 
 // writeReleaseErrorResponse preserves snapshot headers and suppresses error bodies for HEAD requests.
 func (s *Server) writeReleaseErrorResponse(c *gin.Context, code ErrorCode, retryAfter time.Duration, metadata ErrorMetadata) {
-	// Preserve GET error status and metadata while suppressing the representation body for HEAD.
-	if c.Request.Method == http.MethodHead {
-		writeHeadError(c.Writer, code, "", nil, retryAfter, metadata)
-		return
-	}
-	WriteErrorWithMetadata(c.Writer, code, "", nil, retryAfter, metadata)
+	// Use the same negotiation and HEAD metadata path for route and middleware failures.
+	WriteErrorWithMetadata(c.Writer, c.Request, code, "", nil, retryAfter, metadata)
 }
 
 // writeReleaseError maps storage and comparison failures to public codes, retry advice, and resolved snapshot headers.

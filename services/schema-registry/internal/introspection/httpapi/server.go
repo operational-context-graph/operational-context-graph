@@ -198,7 +198,7 @@ func (s *Server) readyz(c *gin.Context) {
 func (s *Server) admit(c *gin.Context) {
 	// Reject draining requests before attempting the nonblocking capacity reservation.
 	if s.draining.Load() {
-		WriteError(c.Writer, RegistryUnavailable, "", nil, s.cfg.Admission.RetryInterval)
+		WriteError(c.Writer, c.Request, RegistryUnavailable, "", nil, s.cfg.Admission.RetryInterval)
 		c.Abort()
 		return
 	}
@@ -209,7 +209,7 @@ func (s *Server) admit(c *gin.Context) {
 		defer func() { <-s.admission }()
 		c.Next()
 	default:
-		WriteError(c.Writer, ReadLimitExceeded, "", nil, s.cfg.Admission.RetryInterval)
+		WriteError(c.Writer, c.Request, ReadLimitExceeded, "", nil, s.cfg.Admission.RetryInterval)
 		c.Abort()
 	}
 }
@@ -218,7 +218,7 @@ func (s *Server) admit(c *gin.Context) {
 func (s *Server) validateRequest(c *gin.Context) {
 	// Abort unsupported transport metadata before any route-specific registry lookup can run.
 	if err := ValidateRequestMetadata(c.Request, s.cfg.Server); err != nil {
-		WriteError(c.Writer, InvalidRequest, "", nil, 0)
+		WriteError(c.Writer, c.Request, InvalidRequest, "", nil, 0)
 		c.Abort()
 		return
 	}

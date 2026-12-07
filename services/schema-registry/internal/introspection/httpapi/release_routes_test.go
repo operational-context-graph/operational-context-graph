@@ -324,14 +324,22 @@ func TestReleaseRoutesMapPreCommitRepresentationFailure(t *testing.T) {
 		releases: []model.Release{current},
 	}
 	server := releaseTestServer(snapshot)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	request := httptest.NewRequest(http.MethodGet, "/v1/registry", nil).WithContext(ctx)
-	response := httptest.NewRecorder()
-	server.Handler().ServeHTTP(response, request)
-	assert.Equal(t, http.StatusInternalServerError, response.Code)
-	assert.Equal(t, current.SchemaVersion, response.Header().Get("Schema-Version"))
-	assert.Contains(t, response.Body.String(), `"code":"inconsistent-registry-state"`)
+	for _, coding := range []string{"identity", "gzip"} {
+		// Cancel before success construction; error encoding MUST honor the same canceled context.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		request := httptest.NewRequest(http.MethodGet, "/v1/registry", nil).WithContext(ctx)
+		request.Header.Set("Accept-Encoding", coding)
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		// Keep the resolved failure status and version without uncanceled compression or fallback identity bytes.
+		assert.Equal(t, http.StatusInternalServerError, response.Code)
+		assert.Equal(t, current.SchemaVersion, response.Header().Get("Schema-Version"))
+		assert.Empty(t, response.Body.Bytes())
+		assert.Empty(t, response.Header().Get("Content-Encoding"))
+		assert.Empty(t, response.Header().Get("Content-Length"))
+		assert.Empty(t, response.Header().Get("ETag"))
+	}
 }
 
 // TestReleaseCollectionPaginatesControlledSnapshot verifies descending pages retain their original activation ceiling after newer releases appear.
