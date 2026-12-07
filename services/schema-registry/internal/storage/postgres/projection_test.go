@@ -406,6 +406,60 @@ func TestArtifactVerifiesImmutableContent(t *testing.T) {
 	}
 }
 
+// TestReleaseArtifactsVerifiesDependencyMembership checks dependency evidence before filtered page selection.
+func TestReleaseArtifactsVerifiesDependencyMembership(t *testing.T) {
+	t.Parallel()
+	queryErr := errors.New("dependency projection unavailable")
+	for _, test := range []struct {
+		name    string
+		filter  model.ArtifactFilter
+		corrupt bool
+		want    error
+	}{
+		{name: "unfiltered"},
+		{name: "valid empty membership", filter: model.ArtifactFilter{DependsOnRevision: "rev-1"}},
+		{name: "unexpected dependency", filter: model.ArtifactFilter{DependsOnRevision: "rev-1"}, corrupt: true, want: ErrInconsistentState},
+		{name: "dependency query failure", filter: model.ArtifactFilter{DependsOnRevision: "rev-1"}, want: queryErr},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Arrange valid artifact selections and verify dependencies only when they determine collection membership.
+			tx := new(queryTestTx)
+			tx.Test(t)
+			expectVerifiedProjection(t, tx, model.ProjectionArtifact)
+			if errors.Is(test.want, queryErr) {
+				// Preserve operational causes and stop before selection when dependency evidence cannot be read.
+				query, err := projectionQuery(model.ProjectionDependency)
+				require.NoError(t, err)
+				tx.On("QueryRow", mock.Anything, sqlContains("SELECT EXISTS (SELECT 1 FROM schema_registry.releases"), []any{"1.0.0"}).Return(valueRow(true)).Once()
+				tx.On("Query", mock.Anything, query, []any{"1.0.0"}).Return(nil, queryErr).Once()
+			} else if test.filter.DependsOnRevision != "" {
+				rows := expectVerifiedProjection(t, tx, model.ProjectionDependency)
+				if test.corrupt {
+					// Add a relationship absent from the authoritative manifest without changing artifact selections.
+					rows.values = [][]any{{projectionRow("rev-1", "schema", "device", "rev-1")}}
+				}
+			}
+			if test.want == nil {
+				// Only verified membership may reach the filtered metadata query, which returns an empty page here.
+				tx.On("Query", mock.Anything, sqlContains("SELECT a.artifact_revision"), []any{
+					"1.0.0", (*string)(nil), (*string)(nil), "", "", "", test.filter.DependsOnRevision, "", "", "", "", 1,
+				}).Return(&queryTestRows{}, nil).Once()
+			}
+
+			// Reject corrupt membership without running selection or exposing a partial artifact page.
+			items, err := (&Snapshot{tx: tx}).ReleaseArtifacts(t.Context(), "1.0.0", test.filter, nil, nil, 1)
+			require.ErrorIs(t, err, test.want)
+			if test.want != nil {
+				require.Nil(t, items)
+			} else {
+				require.NotNil(t, items)
+				require.Empty(t, items)
+			}
+			tx.AssertExpectations(t)
+		})
+	}
+}
+
 // TestDirectProjectionRejectsWriterFingerprint verifies producer metadata cannot authorize rows that disagree with the manifest.
 func TestDirectProjectionRejectsWriterFingerprint(t *testing.T) {
 	// Construct an unauthorized relationship and a producer-controlled fingerprint that claims to endorse it.

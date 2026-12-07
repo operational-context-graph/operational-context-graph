@@ -82,6 +82,12 @@ func (s *Snapshot) ReleaseArtifacts(
 	if err := s.VerifyProjection(ctx, schemaVersion, model.ProjectionArtifact); err != nil {
 		return nil, err
 	}
+	// Verify dependency-based membership before filtering; missing relationships can otherwise conceal their owners entirely.
+	if filter.DependsOnRevision != "" {
+		if err := s.VerifyProjection(ctx, schemaVersion, model.ProjectionDependency); err != nil {
+			return nil, err
+		}
+	}
 	if filter.Kind == "source-mapping" {
 		if err := s.VerifyProjection(ctx, schemaVersion, model.ProjectionSourceMapping); err != nil {
 			return nil, err

@@ -340,6 +340,105 @@ func (s *runtimePoolSuite) TestImmutableArtifactMetadataDriftOverHTTP() {
 	}
 }
 
+// TestDependencyFilterRejectsHiddenMatchesOverHTTP rejects corruption that removes every dependency-filtered match.
+func (s *runtimePoolSuite) TestDependencyFilterRejectsHiddenMatchesOverHTTP() {
+	// Activate two schema owners sharing one dependency, plus an alternative target for the alteration case.
+	t := s.T()
+	fixture := registryFixture{version: "1.0.0"}
+	for _, name := range []string{"device", "location", "shared", "spare"} {
+		item := fixtureSchema(name, name+"-r1", fixture.version, []byte("true"), nil)
+		if name == "device" || name == "location" {
+			item.Dependencies = []artifactmodel.Dependency{{Kind: artifactmodel.KindSchema, Type: "shared", Revision: "shared-r1"}}
+		}
+		fixture.artifacts = append(fixture.artifacts, item)
+	}
+	database, server, client := s.runtimeHTTPServer(fixture)
+	ctx := t.Context()
+
+	// Capture first and continuation pages for both collection routes before introducing any corruption.
+	baselines := make(map[string]networkResult)
+	for _, collection := range []string{"artifacts", "schemas"} {
+		path := "/v1/releases/1.0.0/" + collection + "?dependsOnRevision=shared-r1&limit=1"
+		first := requestNetwork(t, client, http.MethodGet, server.URL+path, "")
+		require.Equal(t, http.StatusOK, first.status, string(first.body))
+		var page v1.Page[v1.ArtifactDescriptor]
+		require.NoError(t, json.Unmarshal(first.body, &page))
+		require.Len(t, page.Items, 1)
+		require.Equal(t, "device-r1", page.Items[0].ArtifactRevision)
+		require.NotNil(t, page.NextCursor)
+		baselines[path] = first
+
+		// Prove the captured cursor selects the second expected owner in the same dependency-filtered collection.
+		path += "&cursor=" + url.QueryEscape(*page.NextCursor)
+		last := requestNetwork(t, client, http.MethodGet, server.URL+path, "")
+		require.Equal(t, http.StatusOK, last.status, string(last.body))
+		var lastPage v1.Page[v1.ArtifactDescriptor]
+		require.NoError(t, json.Unmarshal(last.body, &lastPage))
+		require.Len(t, lastPage.Items, 1)
+		require.Equal(t, "location-r1", lastPage.Items[0].ArtifactRevision)
+		require.Nil(t, lastPage.NextCursor)
+		baselines[path] = last
+	}
+
+	for _, mutation := range []struct {
+		name      string
+		statement string
+	}{
+		{name: "deleted", statement: `DELETE FROM schema_registry.artifact_dependencies WHERE dependency_revision = 'shared-r1'`},
+		{name: "altered", statement: `UPDATE schema_registry.artifact_dependencies SET dependency_artifact_type = 'spare', dependency_revision = 'spare-r1' WHERE dependency_revision = 'shared-r1'`},
+	} {
+		t.Run(mutation.name, func(t *testing.T) {
+			// Restore authoritative relationships even after failure so each mutation starts from the same valid state.
+			t.Cleanup(func() {
+				_, err := database.ExecContext(ctx, `DELETE FROM schema_registry.artifact_dependencies WHERE artifact_revision IN ('device-r1', 'location-r1')`)
+				require.NoError(t, err)
+				_, err = database.ExecContext(ctx, `INSERT INTO schema_registry.artifact_dependencies (artifact_revision, dependency_kind, dependency_artifact_type, dependency_revision) VALUES ('device-r1', 'schema', 'shared', 'shared-r1'), ('location-r1', 'schema', 'shared', 'shared-r1')`)
+				require.NoError(t, err)
+			})
+			result, err := database.ExecContext(ctx, mutation.statement)
+			require.NoError(t, err)
+			count, err := result.RowsAffected()
+			require.NoError(t, err)
+			require.EqualValues(t, 2, count)
+
+			// Confirm no projected dependency can match, reproducing the previously concealed empty-success condition.
+			var remaining int
+			require.NoError(t, database.QueryRowContext(ctx, `SELECT count(*) FROM schema_registry.artifact_dependencies WHERE dependency_revision = 'shared-r1'`).Scan(&remaining))
+			require.Zero(t, remaining)
+
+			// Both pages must reject corruption before conditional GET or HEAD can return successful collection metadata.
+			for path, baseline := range baselines {
+				for _, method := range []string{http.MethodGet, http.MethodHead} {
+					response := requestNetwork(t, client, method, server.URL+path, baseline.header.Get("ETag"))
+					assert.Equal(t, http.StatusInternalServerError, response.status, "%s %s: %s", method, path, response.body)
+					assert.Empty(t, response.header.Get("ETag"))
+					if method == http.MethodHead {
+						assert.Empty(t, response.body)
+						continue
+					}
+					var envelope struct {
+						Error struct {
+							Code string `json:"code"`
+						} `json:"error"`
+						Items json.RawMessage `json:"items"`
+					}
+					require.NoError(t, json.Unmarshal(response.body, &envelope))
+					assert.Equal(t, "inconsistent-registry-state", envelope.Error.Code)
+					assert.Nil(t, envelope.Items, "corrupt membership must not expose a successful or partial page")
+				}
+			}
+		})
+	}
+
+	// Restoring the dependency projection must recover the original pages and validators without changing authoritative bytes.
+	for path, baseline := range baselines {
+		response := requestNetwork(t, client, http.MethodGet, server.URL+path, "")
+		assert.Equal(t, http.StatusOK, response.status, string(response.body))
+		assert.Equal(t, baseline.body, response.body)
+		assert.Equal(t, baseline.header.Get("ETag"), response.header.Get("ETag"))
+	}
+}
+
 // TestPackagePageRejectsCorruptLaterProgramOverHTTP verifies a later corrupt program defeats conditional success and
 // rejects the whole page without items or validators. The unaffected first mapping remains readable after the failed
 // transaction.
