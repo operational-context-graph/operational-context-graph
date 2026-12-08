@@ -26,6 +26,7 @@ import (
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/storage/postgres"
 	v1 "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/api/v1"
 	schemaartifacts "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts"
+	artifactmodel "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/artifact"
 	sourcemappingmodel "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/source-mapping"
 )
 
@@ -1061,7 +1062,7 @@ func schemaFixture() *artifactTestSnapshot {
 	fixture.artifacts[schema.Revision] = schema
 	fixture.collections["1.0.0"][0] = schema
 	contextArtifact := fixture.selections["context/device"]
-	contextArtifact.Payload.MediaType = `application/ld+json;profile="http://www.w3.org/ns/json-ld#context"`
+	contextArtifact.Payload.MediaType = artifactmodel.ContextMediaType
 	fixture.selections["context/device"] = contextArtifact
 	fixture.artifacts[contextArtifact.Revision] = contextArtifact
 	fixture.collections["1.0.0"][1] = contextArtifact

@@ -16,6 +16,7 @@ import (
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/model"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/storage/postgres"
 	schemaartifacts "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts"
+	artifactmodel "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/artifact"
 	sourcemapping "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/source-mapping"
 )
 
@@ -591,7 +592,7 @@ func TestSchemaPackageRejectsInvalidMediaAndLookupFailures(t *testing.T) {
 				CanonicalURI: "https://example.test/context-r1",
 				Kind:         "context",
 				Revision:     "context-r1",
-				Payload:      testBytes([]byte(`{"@context":{}}`), `application/ld+json;profile="http://www.w3.org/ns/json-ld#context"`),
+				Payload:      testBytes([]byte(`{"@context":{}}`), artifactmodel.ContextMediaType),
 			}
 			snapshot.bindings = []model.SchemaContextBinding{{ContextRevision: "context-r1"}}
 			test.mutate(snapshot)

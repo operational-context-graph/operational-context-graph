@@ -339,7 +339,7 @@ func (s *Service) SchemaPackage(ctx context.Context, version, artifactType strin
 			if contextArtifact.Kind != "context" {
 				return fmt.Errorf("load bound context: %w", postgres.ErrInconsistentState)
 			}
-			if contextArtifact.Payload.MediaType != `application/ld+json;profile="http://www.w3.org/ns/json-ld#context"` {
+			if contextArtifact.Payload.MediaType != artifactmodel.ContextMediaType {
 				return fmt.Errorf("context media type: %w", postgres.ErrInconsistentState)
 			}
 			// Validate every context before adding its document or relationships to the package.
