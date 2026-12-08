@@ -55,7 +55,7 @@ Do not proceed until `openspec --version` exits 0.
 
 Check whether `openspec/config.yaml` exists.
 
-If it does not exist, tell the user to grab the most recent version from the [repository-template](https://github.tools.sap/autonomous-operations/repository-template).
+If it does not exist, tell the user to create one. It MUST declare `schema: spec-driven` and SHOULD include a `context` block and `rules`.
 
 If it already exists, read it briefly to confirm it has a `context` block. If the file
 contains only `schema: spec-driven` with no `context` or `rules` (empty constitution),

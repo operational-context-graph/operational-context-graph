@@ -1,16 +1,16 @@
 {
   "id": 41821,
-  "url": "https://netbox.global.cloud.sap/api/dcim/devices/41821/",
-  "display_url": "https://netbox.global.cloud.sap/dcim/devices/41821/",
-  "display": "ap-jp-1-lb013a (35367772)",
-  "name": "ap-jp-1-lb013a",
+  "url": "https://netbox.example.com/api/dcim/devices/41821/",
+  "display_url": "https://netbox.example.com/dcim/devices/41821/",
+  "display": "lb-001 (35367772)",
+  "name": "lb-001",
   "device_type": {
     "id": 247,
-    "url": "https://netbox.global.cloud.sap/api/dcim/device-types/247/",
+    "url": "https://netbox.example.com/api/dcim/device-types/247/",
     "display": "F5-R5900",
     "manufacturer": {
       "id": 14,
-      "url": "https://netbox.global.cloud.sap/api/dcim/manufacturers/14/",
+      "url": "https://netbox.example.com/api/dcim/manufacturers/14/",
       "display": "F5",
       "name": "F5",
       "slug": "f5",
@@ -22,7 +22,7 @@
   },
   "role": {
     "id": 12,
-    "url": "https://netbox.global.cloud.sap/api/dcim/device-roles/12/",
+    "url": "https://netbox.example.com/api/dcim/device-roles/12/",
     "display": "Loadbalancer",
     "name": "Loadbalancer",
     "slug": "loadbalancer",
@@ -30,46 +30,46 @@
   },
   "tenant": {
     "id": 1,
-    "url": "https://netbox.global.cloud.sap/api/tenancy/tenants/1/",
-    "display": "SAP Cloud Infrastructure",
-    "name": "SAP Cloud Infrastructure",
-    "slug": "sap-cloud-infrastructure",
-    "description": "fka Converged Cloud CCloud"
+    "url": "https://netbox.example.com/api/tenancy/tenants/1/",
+    "display": "Example Tenant",
+    "name": "Example Tenant",
+    "slug": "example-tenant",
+    "description": "Example tenant description"
   },
   "platform": {
     "id": 37,
-    "url": "https://netbox.global.cloud.sap/api/dcim/platforms/37/",
+    "url": "https://netbox.example.com/api/dcim/platforms/37/",
     "display": "F5OS",
     "name": "F5OS",
     "slug": "f5os",
     "description": ""
   },
-  "serial": "f5-sfzu-ftlo",
+  "serial": "serial-0001",
   "asset_tag": "35367772",
   "site": {
     "id": 13,
-    "url": "https://netbox.global.cloud.sap/api/dcim/sites/13/",
-    "display": "AP-JP-1a",
-    "name": "AP-JP-1a",
-    "slug": "ap-jp-1a",
+    "url": "https://netbox.example.com/api/dcim/sites/13/",
+    "display": "SITE-A",
+    "name": "SITE-A",
+    "slug": "site-a",
     "description": ""
   },
   "location": {
     "id": 63,
-    "url": "https://netbox.global.cloud.sap/api/dcim/locations/63/",
-    "display": "Cage 5 (K4B_2)",
-    "name": "Cage 5 (K4B_2)",
-    "slug": "cage-5-k4b_2",
+    "url": "https://netbox.example.com/api/dcim/locations/63/",
+    "display": "Cage 1",
+    "name": "Cage 1",
+    "slug": "cage-1",
     "description": "",
     "rack_count": 0,
     "_depth": 1
   },
   "rack": {
     "id": 1328,
-    "url": "https://netbox.global.cloud.sap/api/dcim/racks/1328/",
-    "display": "NP013-02 (APJ-Japan-Tokyo 1 (TK6)-Cage 5 (K4B_2)-K4B-190)",
-    "name": "NP013-02",
-    "description": "netPod 2021A"
+    "url": "https://netbox.example.com/api/dcim/racks/1328/",
+    "display": "RACK-01 (Region 1-Cage 1)",
+    "name": "RACK-01",
+    "description": "Example pod"
   },
   "position": 28.0,
   "face": {
@@ -89,25 +89,25 @@
   },
   "primary_ip": {
     "id": 37531,
-    "url": "https://netbox.global.cloud.sap/api/ipam/ip-addresses/37531/",
-    "display": "10.46.32.132/25",
+    "url": "https://netbox.example.com/api/ipam/ip-addresses/37531/",
+    "display": "192.0.2.132/25",
     "family": {
       "value": 4,
       "label": "IPv4"
     },
-    "address": "10.46.32.132/25",
-    "description": "ap-jp-1-lb013a"
+    "address": "192.0.2.132/25",
+    "description": "lb-001"
   },
   "primary_ip4": {
     "id": 37531,
-    "url": "https://netbox.global.cloud.sap/api/ipam/ip-addresses/37531/",
-    "display": "10.46.32.132/25",
+    "url": "https://netbox.example.com/api/ipam/ip-addresses/37531/",
+    "display": "192.0.2.132/25",
     "family": {
       "value": 4,
       "label": "IPv4"
     },
-    "address": "10.46.32.132/25",
-    "description": "ap-jp-1-lb013a"
+    "address": "192.0.2.132/25",
+    "description": "lb-001"
   },
   "primary_ip6": null,
   "oob_ip": null,
@@ -116,11 +116,11 @@
   "vc_position": null,
   "vc_priority": null,
   "description": "",
-  "comments": "SQ: 20005867",
+  "comments": "SQ: 0000000",
   "config_template": null,
   "config_context": {
     "compute": {
-      "ad_path": "/CCloud/Resources/JP",
+      "ad_path": "/Example/Resources/R1",
       "advanced_settings": {
         "Config.HostAgent.plugins.hostsvc.esxAdminsGroup": "CP_CONV_VC_JP_RUN"
       },
@@ -147,20 +147,20 @@
   "tags": [
     {
       "id": 68,
-      "url": "https://netbox.global.cloud.sap/api/extras/tags/68/",
-      "display_url": "https://netbox.global.cloud.sap/extras/tags/68/",
-      "display": "CC-NET-F5-HOST",
-      "name": "CC-NET-F5-HOST",
-      "slug": "cc-net-f5-host",
+      "url": "https://netbox.example.com/api/extras/tags/68/",
+      "display_url": "https://netbox.example.com/extras/tags/68/",
+      "display": "EXAMPLE-HOST-GROUP",
+      "name": "EXAMPLE-HOST-GROUP",
+      "slug": "example-host-group",
       "color": "aa1409"
     },
     {
       "id": 1048,
-      "url": "https://netbox.global.cloud.sap/api/extras/tags/1048/",
-      "display_url": "https://netbox.global.cloud.sap/extras/tags/1048/",
-      "display": "CC-OPSAREA-NETWORK",
-      "name": "CC-OPSAREA-NETWORK",
-      "slug": "cc-opsarea-network",
+      "url": "https://netbox.example.com/api/extras/tags/1048/",
+      "display_url": "https://netbox.example.com/extras/tags/1048/",
+      "display": "EXAMPLE-OPS-AREA",
+      "name": "EXAMPLE-OPS-AREA",
+      "slug": "example-ops-area",
       "color": "607d8b"
     }
   ],
