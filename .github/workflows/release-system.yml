@@ -245,6 +245,8 @@ jobs:
     name: Create System GitHub Release
     needs: [detect, pull-helm-chart, ocm-bundle, generate-system-release-notes]
     if: needs.detect.outputs.release_type == 'system'
+    permissions:
+      contents: write
     uses: $/.github/workflows/create-github-release.yml
     with:
       tag: "v${{ needs.detect.outputs.version }}"
