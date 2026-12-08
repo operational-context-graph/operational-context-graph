@@ -40,8 +40,12 @@ jobs:
       # setup required tools
       - name: Setup Grant
         id: setup-grant
+        env:
+          GRANT_VERSION: "v0.8.0"
+          GRANT_SHA256: "d0e545dd4ce42566c1a0fc97c355777a4ad0375f67508359ade40d1d80a11074"
         run: |
-          curl -sSfL https://get.anchore.io/grant | sudo sh -s -- -b /usr/local/bin
+          scripts/install-grant.sh "${GRANT_VERSION}" "${GRANT_SHA256}"
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
       - name: Verify Grant Installation
         run: grant --version
       # install dependencies
