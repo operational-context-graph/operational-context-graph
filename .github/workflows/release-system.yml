@@ -88,14 +88,28 @@ jobs:
         env:
           REGISTRY: ghcr.io/${{ github.repository_owner }}
           VERSION: ${{ needs.detect.outputs.version }}
-          HEAD_SHA: ${{ github.sha }}
+          # DEBUG: HEAD_SHA via github.sha replaced by tag resolution below.
+          # To revert: restore this env var and the original run block.
+          # HEAD_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          COMMIT_DATE=$(gh api "repos/${REPO}/commits/${HEAD_SHA}" \
-            --jq '.commit.committer.date' \
+          # DEBUG (workflow_dispatch testing): resolve the release tag to its
+          # commit so the dev tag matches what CI built, not the commit that
+          # triggered this run. On tag push github.sha IS the release commit;
+          # on workflow_dispatch it is the branch HEAD, which breaks the lookup.
+          # To revert: delete this block and uncomment the original below.
+          COMMIT_JSON=$(gh api "repos/${REPO}/commits/v${VERSION}")
+          HEAD_SHA=$(echo "${COMMIT_JSON}" | jq -r '.sha')
+          COMMIT_DATE=$(echo "${COMMIT_JSON}" \
+            | jq -r '.commit.committer.date' \
             | cut -c1-10 \
             | tr -d '-')
+          # --- original (revert to this) ---
+          # COMMIT_DATE=$(gh api "repos/${REPO}/commits/${HEAD_SHA}" \
+          #   --jq '.commit.committer.date' \
+          #   | cut -c1-10 \
+          #   | tr -d '-')
           DEV_TAG="0.0.0-dev.${COMMIT_DATE}-${HEAD_SHA:0:7}"
           src="${REGISTRY}/charts/operational-context-graph:${DEV_TAG}"
           ~/.local/bin/crane tag "${src}" "${VERSION}"
@@ -146,12 +160,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.sha }}
+          VERSION: ${{ needs.detect.outputs.version }}
+          # DEBUG: HEAD_SHA via github.sha replaced by tag resolution below.
+          # To revert: restore this env var and the original run block.
+          # HEAD_SHA: ${{ github.sha }}
         run: |
-          COMMIT_DATE=$(gh api "repos/${REPO}/commits/${HEAD_SHA}" \
-            --jq '.commit.committer.date' \
+          # DEBUG (workflow_dispatch testing): resolve the release tag to its
+          # commit so the dev version matches what CI built. See retag job note.
+          # To revert: delete this block and uncomment the original below.
+          COMMIT_JSON=$(gh api "repos/${REPO}/commits/v${VERSION}")
+          HEAD_SHA=$(echo "${COMMIT_JSON}" | jq -r '.sha')
+          COMMIT_DATE=$(echo "${COMMIT_JSON}" \
+            | jq -r '.commit.committer.date' \
             | cut -c1-10 \
             | tr -d '-')
+          # --- original (revert to this) ---
+          # COMMIT_DATE=$(gh api "repos/${REPO}/commits/${HEAD_SHA}" \
+          #   --jq '.commit.committer.date' \
+          #   | cut -c1-10 \
+          #   | tr -d '-')
           DEV_VERSION="0.0.0-dev.${COMMIT_DATE}-${HEAD_SHA:0:7}"
           echo "dev_version=${DEV_VERSION}" >> "$GITHUB_OUTPUT"
           echo "Resolved dev bundle version: ${DEV_VERSION}"
