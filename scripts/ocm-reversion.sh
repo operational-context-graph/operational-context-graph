@@ -96,7 +96,10 @@ rm -rf "${WORKSPACE}"
 mkdir -p "${WORKSPACE}"
 
 echo "extract: reading resource versions from dev descriptor..."
-DESCRIPTOR_JSON=$(ocm get component-version "${DEV_REF}" -o json)
+DESCRIPTOR_JSON=$(ocm get component-version "${DEV_REF}" -o json | jq -e '.[0]') || {
+  echo "error: unexpected 'ocm get component-version' output; expected a non-empty array" >&2
+  exit 1
+}
 
 get_resource_version() {
   local name="$1"
