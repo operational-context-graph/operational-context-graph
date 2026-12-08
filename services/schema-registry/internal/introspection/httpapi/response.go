@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -35,15 +36,16 @@ func ETagForRepresentation(value []byte, coding ContentCoding, digest string) st
 // RedirectETag returns the validator for a server-owned redirect target and
 // the selected catalog entry that produced it.
 func RedirectETag(location string, catalogEntry []byte) string {
-	// Domain-separate redirect validators and frame catalog bytes before appending the server-owned target.
-	value := make([]byte, 0, len(location)+len(catalogEntry)+24)
-	value = append(value, "ocg-redirect-v1\x00"...)
-	value = strconv.AppendInt(value, int64(len(catalogEntry)), 10)
-	value = append(value, '\x00')
-	value = append(value, catalogEntry...)
-	value = append(value, '\x00')
-	value = append(value, location...)
-	return ETag(value)
+	// Hash each framed part directly to avoid overflowing a combined allocation size.
+	// SHA-256 writes always succeed and preserve the existing redirect validator bytes.
+	hash := sha256.New()
+	_, _ = io.WriteString(hash, "ocg-redirect-v1\x00")
+	_, _ = io.WriteString(hash, strconv.Itoa(len(catalogEntry)))
+	_, _ = io.WriteString(hash, "\x00")
+	_, _ = hash.Write(catalogEntry)
+	_, _ = io.WriteString(hash, "\x00")
+	_, _ = io.WriteString(hash, location)
+	return `"sha-256:` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
 // MatchesIfNoneMatch evaluates a comma-separated If-None-Match field using

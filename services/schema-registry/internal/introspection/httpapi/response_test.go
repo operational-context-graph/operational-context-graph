@@ -180,6 +180,38 @@ func TestETagUsesSelectedRepresentationAndExactIdentityDigest(t *testing.T) {
 	assert.NotEqual(t, RedirectETag("/v1/releases/1.0.0", []byte("first")), RedirectETag("/v1/releases/1.0.0", []byte("second")))
 }
 
+// TestRedirectETagPreservesFraming verifies streaming hashes match the existing exact-byte validator format.
+func TestRedirectETagPreservesFraming(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		location string
+		catalog  []byte
+	}{
+		{name: "empty"},
+		{name: "location only", location: "/v1/releases/1.0.0"},
+		{name: "catalog only", catalog: []byte("entry")},
+		{name: "single digit length", location: "/v1/artifacts/a", catalog: bytes.Repeat([]byte("x"), 9)},
+		{name: "two digit length", location: "/v1/artifacts/a", catalog: bytes.Repeat([]byte("x"), 10)},
+		{name: "three digit length", location: "/v1/artifacts/a", catalog: bytes.Repeat([]byte("x"), 100)},
+		{name: "binary catalog", location: "/v1/artifacts/a", catalog: []byte{'a', 0, 0xff, 'b'}},
+		{name: "large catalog", location: "/v1/artifacts/a", catalog: bytes.Repeat([]byte("catalog"), 1024*1024)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Construct the legacy frame independently using bounded test inputs.
+			frame := bytes.NewBufferString("ocg-redirect-v1\x00")
+			frame.WriteString(strconv.Itoa(len(test.catalog)))
+			frame.WriteByte(0)
+			frame.Write(test.catalog)
+			frame.WriteByte(0)
+			frame.WriteString(test.location)
+			assert.Equal(t, ETag(frame.Bytes()), RedirectETag(test.location, test.catalog))
+		})
+	}
+
+	// Length framing distinguishes inputs with otherwise identical concatenated bytes.
+	assert.NotEqual(t, RedirectETag("b\x00c", []byte("a")), RedirectETag("c", []byte("a\x00b")))
+}
+
 // TestWriteRepresentationAppliesConditionalResponse verifies unchanged selected content returns bodiless 304 while
 // updating current-version headers and omitting content length.
 func TestWriteRepresentationAppliesConditionalResponse(t *testing.T) {
