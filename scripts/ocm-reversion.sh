@@ -182,8 +182,9 @@ for svc in $OCM_SERVICES; do
         type: ociImage
         version: "${RES_VERSIONS[$svc]}"
         input:
-          type: ociImage
+          type: dir/v1
           path: ${WORKSPACE}/${svc}-oci
+          mediaType: application/vnd.ocm.software.oci.layout.v1+tar
 YAML
 done
 
@@ -192,20 +193,20 @@ cat >> "$CONSTRUCTOR" <<YAML
         type: helmChart
         version: "${V_CHART}"
         input:
-          type: helm
+          type: Helm/v1
           path: ${HELM_TGZ}
       - name: bundle-manifest
         type: blob
         version: "${V_BUNDLE_MANIFEST}"
         input:
-          type: file
+          type: File/v1
           mediaType: application/yaml
           path: ${WORKSPACE}/bundle-manifest.yaml
       - name: image-values
         type: blob
         version: "${V_IMAGE_VALUES}"
         input:
-          type: file
+          type: File/v1
           mediaType: application/yaml
           path: ${WORKSPACE}/image-values.yaml
 YAML
