@@ -11,6 +11,13 @@ on:
   push:
     tags:
       - "v*.*.*"
+  # TODO: remove workflow_dispatch after automated releases are fully set up
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (vX.Y.Z)"
+        required: true
+        default: "v0.0.0"
 
 permissions:
   contents: read
@@ -238,6 +245,8 @@ jobs:
     name: Create System GitHub Release
     needs: [detect, pull-helm-chart, ocm-bundle, generate-system-release-notes]
     if: needs.detect.outputs.release_type == 'system'
+    permissions:
+      contents: write
     uses: $/.github/workflows/create-github-release.yml
     with:
       tag: "v${{ needs.detect.outputs.version }}"
