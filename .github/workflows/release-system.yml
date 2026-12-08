@@ -131,8 +131,8 @@ jobs:
       packages: write
     env:
       VERSION: ${{ needs.detect.outputs.version }}
-      OCM_VERSION: "0.22.1"
-      OCM_CLI_SHA256: "15532daec120686519dc3d122e078820114f2bd090b1ed3091e9bea6704339ca"
+      OCM_VERSION: "0.26.0"
+      OCM_CLI_SHA256: "8c163a8d3e047eedffa915440a3d1423166dd33edca650e82d1dfe8df25a83ac"
       REGISTRY: ghcr.io/${{ github.repository_owner }}
     steps:
       - name: Checkout repository
