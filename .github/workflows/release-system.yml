@@ -42,7 +42,9 @@ jobs:
       - name: Parse release tag
         id: parse
         env:
-          TAG_REF: ${{ github.ref_name }}
+          # TODO: drop `inputs.version ||` with the workflow_dispatch block above.
+          # On tag push inputs.version is empty, so this falls back to the tag ref.
+          TAG_REF: ${{ inputs.version || github.ref_name }}
         run: scripts/parse-release-tag.sh "${TAG_REF}"
       - name: Log detected release
         env:
