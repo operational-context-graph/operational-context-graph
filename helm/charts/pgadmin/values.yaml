@@ -13,3 +13,12 @@ secretName: pgadmin-secret
 
 service:
   port: 80
+
+# commonAnnotations are added to all Kubernetes resource metadata.annotations.
+# Use for CD-system metadata, for example ArgoCD sync waves:
+#   commonAnnotations:
+#     argocd.argoproj.io/sync-wave: "3"
+commonAnnotations: {}
+
+# podAnnotations are added to the Deployment pod template metadata.annotations.
+podAnnotations: {}

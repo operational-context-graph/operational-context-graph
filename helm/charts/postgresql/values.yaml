@@ -28,3 +28,9 @@ resources:
   limits:
     cpu: "1"
     memory: 1Gi
+
+# commonAnnotations are added to all Kubernetes resource metadata.annotations.
+# Use for CD-system metadata, for example ArgoCD sync waves:
+#   commonAnnotations:
+#     argocd.argoproj.io/sync-wave: "0"
+commonAnnotations: {}

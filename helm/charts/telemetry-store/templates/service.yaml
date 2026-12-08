@@ -4,6 +4,10 @@ metadata:
   name: {{ include "telemetry-store.fullname" . }}
   labels:
     {{- include "telemetry-store.labels" . | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   type: {{ .Values.service.type }}
   ports:

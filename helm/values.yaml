@@ -1,5 +1,32 @@
 global: {}
 
+# Example: ArgoCD sync-wave annotations for all OCG components.
+# Wave 0 — infrastructure (databases): must be healthy before services start.
+# Wave 1 — application services: start after databases are ready.
+# Wave 2 — connectors and collectors: start after services are ready.
+#
+# postgresql:
+#   commonAnnotations:
+#     argocd.argoproj.io/sync-wave: "0"
+# doris:
+#   commonAnnotations:
+#     argocd.argoproj.io/sync-wave: "0"
+# data-ingestion:
+#   commonAnnotations:
+#     argocd.argoproj.io/sync-wave: "1"
+# inventory-store:
+#   commonAnnotations:
+#     argocd.argoproj.io/sync-wave: "1"
+# telemetry-store:
+#   commonAnnotations:
+#     argocd.argoproj.io/sync-wave: "1"
+# inventory-connector:
+#   commonAnnotations:
+#     argocd.argoproj.io/sync-wave: "2"
+# otelcol:
+#   commonAnnotations:
+#     argocd.argoproj.io/sync-wave: "2"
+
 postgresql:
   enabled: true
   instances: 1

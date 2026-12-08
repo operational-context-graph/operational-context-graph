@@ -4,6 +4,10 @@ metadata:
   name: {{ include "pgadmin.fullname" . }}
   labels:
     {{- include "pgadmin.labels" . | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   replicas: 1
   selector:
@@ -13,6 +17,10 @@ spec:
     metadata:
       labels:
         {{- include "pgadmin.selectorLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       securityContext:
         runAsUser: 5050

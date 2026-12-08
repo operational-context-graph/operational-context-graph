@@ -4,6 +4,10 @@ metadata:
   name: {{ include "inventory-connector.fullname" . }}
   labels:
     {{- include "inventory-connector.labels" . | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   schedule: {{ .Values.connector.schedule | quote }}
   concurrencyPolicy: {{ .Values.connector.concurrencyPolicy }}
@@ -16,6 +20,10 @@ spec:
         metadata:
           labels:
             {{- include "inventory-connector.selectorLabels" . | nindent 12 }}
+          {{- with .Values.podAnnotations }}
+          annotations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
         spec:
           securityContext:
             {{- toYaml .Values.podSecurityContext | nindent 12 }}
