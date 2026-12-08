@@ -17,6 +17,8 @@ import (
 )
 
 func main() {
+	// Keep configuration and lifecycle work in the 'run' function so
+	// its deferred cleanup finishes before any nonzero process exit.
 	if err := run(); err != nil {
 		log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 		log.Error("Schema Introspection API exited", "error", err)

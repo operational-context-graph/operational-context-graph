@@ -164,17 +164,20 @@ func TestNonCollectionRoutesRejectQueries(t *testing.T) {
 
 // TestConfiguredMetadataLimits verifies inclusive boundaries for smaller and larger configured limits.
 func TestConfiguredMetadataLimits(t *testing.T) {
+	// Test both unusually small and larger configured budgets rather than relying on built-in defaults.
 	for _, limit := range []int{32, 64 * 1024} {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
 			cfg := testConfig().Server
 			cfg.MaxRequestTargetBytes = limit
 			cfg.MaxHeaderFieldBytes = limit
 			cfg.MaxHeaderBytes = 2 * limit
+			// An exact-size request target succeeds; one additional byte fails before route handling.
 			request := httptest.NewRequest(http.MethodGet, "/"+strings.Repeat("a", limit-1), nil)
 			assert.NoError(t, ValidateRequestMetadata(request, cfg))
 			request.RequestURI += "a"
 			assert.ErrorIs(t, ValidateRequestMetadata(request, cfg), errInvalidRequest)
 
+			// Repeated fields reach the aggregate boundary independently of each field's inclusive limit.
 			request = requestWithHeader("X-Test", strings.Repeat("a", limit-len("X-Test")))
 			assert.NoError(t, ValidateRequestMetadata(request, cfg))
 			request.Header.Add("X-Test", request.Header.Get("X-Test"))
@@ -182,6 +185,7 @@ func TestConfiguredMetadataLimits(t *testing.T) {
 			request.Header.Add("X", "")
 			assert.ErrorIs(t, ValidateRequestMetadata(request, cfg), errInvalidRequest)
 
+			// A single oversized field must also fail when the aggregate header budget would otherwise allow it.
 			request = requestWithHeader("X-Test", strings.Repeat("a", limit-len("X-Test")+1))
 			assert.ErrorIs(t, ValidateRequestMetadata(request, cfg), errInvalidRequest)
 		})
@@ -190,8 +194,10 @@ func TestConfiguredMetadataLimits(t *testing.T) {
 
 // TestConfiguredQueryLimits verifies configured limits count decoded bytes rather than encoded characters.
 func TestConfiguredQueryLimits(t *testing.T) {
+	// Use percent-encoded multibyte text so the validator must count decoded UTF-8 bytes rather than encoded characters.
 	for _, limit := range []int{4, 16 * 1024} {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			// Accept the exact decoded boundary, then reject one additional decoded byte with the same configured limit.
 			values, err := ParseAndValidateQuery("cursor="+strings.Repeat("%C3%A9", limit/2), limit, "cursor")
 			assert.NoError(t, err)
 			assert.Len(t, values.Get("cursor"), limit)

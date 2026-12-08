@@ -2,22 +2,26 @@
 package artifact
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"mime"
+	"net/url"
 	"sort"
+	"strings"
+
+	"github.com/piprate/json-gold/ld"
 
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/introspection/release"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/model"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/storage/postgres"
 	schemaartifacts "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts"
 	artifactmodel "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/artifact"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/offline"
 	sourcemappingmodel "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/source-mapping"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/strictjson"
 )
 
 // Service reads immutable artifacts through request-scoped snapshots.
@@ -166,6 +170,12 @@ func (s *Service) GetReleaseArtifact(ctx context.Context, version, kind, artifac
 		if err != nil {
 			return err
 		}
+		// Validate structured content within the selected snapshot before publishing any exact-byte result.
+		if kind == "schema" || kind == "context" {
+			if validationErr := validateDocument(readCtx, snapshot, version, value); validationErr != nil {
+				return validationErr
+			}
+		}
 		result.Value = value
 		return nil
 	})
@@ -301,6 +311,10 @@ func (s *Service) SchemaPackage(ctx context.Context, version, artifactType strin
 		if schema.Artifact.Payload.MediaType != "application/schema+json" {
 			return fmt.Errorf("schema media type: %w", postgres.ErrInconsistentState)
 		}
+		// Complete schema syntax, reference, and format checks before loading its bound contexts.
+		if validationErr := validateDocument(readCtx, snapshot, version, schema.Artifact); validationErr != nil {
+			return validationErr
+		}
 
 		// Bindings depend on both the selected release and the schema revision.
 		bindings, err := snapshot.ContextBindings(readCtx, version, schema.Artifact.Revision)
@@ -318,11 +332,19 @@ func (s *Service) SchemaPackage(ctx context.Context, version, artifactType strin
 
 			// Each binding MUST resolve to a context artifact with the expected JSON-LD context media type.
 			contextArtifact, err := snapshot.Artifact(readCtx, binding.ContextRevision)
-			if err != nil || contextArtifact.Kind != "context" {
+			if err != nil {
+				// Preserve operational causes while treating a missing required context as inconsistent stored data.
+				return sourceMappingDependencyError(err)
+			}
+			if contextArtifact.Kind != "context" {
 				return fmt.Errorf("load bound context: %w", postgres.ErrInconsistentState)
 			}
 			if contextArtifact.Payload.MediaType != `application/ld+json;profile="http://www.w3.org/ns/json-ld#context"` {
 				return fmt.Errorf("context media type: %w", postgres.ErrInconsistentState)
+			}
+			// Validate every context before adding its document or relationships to the package.
+			if validationErr := validateDocument(readCtx, snapshot, version, contextArtifact); validationErr != nil {
+				return validationErr
 			}
 
 			// Preserve binding order while enriching each context with its revision-scoped relationships.
@@ -565,7 +587,7 @@ func assembleSourceMappingPackage(ctx context.Context, snapshot release.Snapshot
 		result.Programs[index] = loaded
 	}
 
-	// Load and compact the source schema first so it remains the first schema in the package.
+	// Validate the source schema first while preserving its exact stored bytes and integrity metadata.
 	source, err := loadDescriptor(ctx, snapshot, version, "schema", mapping.Detail.SourceArtifactType)
 	if err != nil {
 		return model.SourceMappingPackage{}, sourceMappingDependencyError(err)
@@ -573,9 +595,8 @@ func assembleSourceMappingPackage(ctx context.Context, snapshot release.Snapshot
 	if source.Artifact.Payload.MediaType != "application/schema+json" {
 		return model.SourceMappingPackage{}, postgres.ErrInconsistentState
 	}
-	source, err = compactSchemaDocument(source)
-	if err != nil {
-		return model.SourceMappingPackage{}, err
+	if validationErr := validateDocument(ctx, snapshot, version, source.Artifact); validationErr != nil {
+		return model.SourceMappingPackage{}, validationErr
 	}
 	result.Schemas = []model.Descriptor{source}
 
@@ -598,11 +619,10 @@ func assembleSourceMappingPackage(ctx context.Context, snapshot release.Snapshot
 			return model.SourceMappingPackage{}, postgres.ErrInconsistentState
 		}
 
-		// Compact each unique target document without changing its stored integrity metadata.
+		// Validate each unique target document without changing its stored bytes or integrity metadata.
 		if !seenSchemas[target.Artifact.Revision] {
-			target, err = compactSchemaDocument(target)
-			if err != nil {
-				return model.SourceMappingPackage{}, err
+			if validationErr := validateDocument(ctx, snapshot, version, target.Artifact); validationErr != nil {
+				return model.SourceMappingPackage{}, validationErr
 			}
 			result.Schemas = append(result.Schemas, target)
 			seenSchemas[target.Artifact.Revision] = true
@@ -666,18 +686,127 @@ func assembleSourceMappingPackage(ctx context.Context, snapshot release.Snapshot
 	return result, nil
 }
 
-// compactSchemaDocument removes JSON whitespace for generated packages without changing stored integrity metadata.
-func compactSchemaDocument(value model.Descriptor) (model.Descriptor, error) {
-	// Remove insignificant JSON whitespace without decoding or changing the document's JSON value.
-	// Invalid JSON indicates inconsistent artifact content rather than a client input error.
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, value.Artifact.Payload.Bytes); err != nil {
-		return model.Descriptor{}, postgres.ErrInconsistentState
+// validateDocument checks strict JSON and payload standards using only the selected snapshot's catalog.
+func validateDocument(ctx context.Context, snapshot release.Snapshot, version string, value model.Artifact) error {
+	// Verify exact-byte integrity before parsing or resolving references in persisted content.
+	if !validPayload(value.Payload) {
+		return postgres.ErrInconsistentState
+	}
+	// Bind both standards loaders to this request's selected release, immutable base, and cancellation context.
+	loader := &snapshotDocumentLoader{ctx: ctx, snapshot: snapshot, version: version, base: value.CanonicalURI}
+	bound := artifactmodel.Artifact{
+		Kind:         artifactmodel.Kind(value.Kind),
+		CanonicalURI: value.CanonicalURI,
+		Payload:      artifactmodel.Descriptor{MediaType: value.Payload.MediaType},
+		PayloadBytes: value.Payload.Bytes,
+	}
+	// Delegate strict syntax and payload semantics to the reusable artifact validator without copying stored bytes.
+	if err := bound.ValidatePayloadFormatWithLoaders(loader, loader); err != nil {
+		// Standards libraries can obscure loader error chains. Preserve operational causes independently.
+		if loader.err != nil {
+			return sourceMappingDependencyError(loader.err)
+		}
+		return postgres.ErrInconsistentState
+	}
+	// A cancellation arriving during standards processing still prevents publication of a successful document.
+	return ctx.Err()
+}
+
+// snapshotDocumentLoader resolves standards-library requests without network, file, or environment access.
+type snapshotDocumentLoader struct {
+	ctx      context.Context
+	snapshot release.Snapshot
+	version  string
+	base     string
+	err      error
+}
+
+// Load supplies bounded, integrity-checked JSON from the selected release's exact catalog entry.
+func (l *snapshotDocumentLoader) Load(uri string) (any, error) {
+	// Resolve through the snapshot and remember the original cause before standards libraries wrap loader failures.
+	value, err := l.load(uri)
+	if err != nil {
+		l.err = err
+	}
+	return value, err
+}
+
+// load verifies catalog ownership and selected-release membership before parsing any referenced document.
+func (l *snapshotDocumentLoader) load(uri string) (any, error) {
+	// Stop canceled work before issuing any catalog or content query.
+	if err := l.ctx.Err(); err != nil {
+		return nil, err
 	}
 
-	// Replace package content only; size and digest still describe the original immutable artifact bytes.
-	value.Artifact.Payload.Bytes = compact.Bytes()
+	// JSON-LD can request a relative root context before it establishes a remote document base.
+	// Resolve only URI coordinates; the catalog remains the sole source of document bytes.
+	reference, err := url.Parse(uri)
+	if err != nil {
+		return nil, postgres.ErrInconsistentState
+	}
+	if !reference.IsAbs() {
+		base, parseErr := url.Parse(l.base)
+		if parseErr != nil || !base.IsAbs() {
+			return nil, postgres.ErrInconsistentState
+		}
+		uri = base.ResolveReference(reference).String()
+	}
+
+	// Require an exact catalog key from the selected release instead of dereferencing the identifier externally.
+	entry, err := l.snapshot.URIEntry(l.ctx, l.version, uri)
+	if err != nil {
+		return nil, err
+	}
+	if entry.SchemaVersion != l.version || entry.URI != uri {
+		return nil, postgres.ErrInconsistentState
+	}
+
+	// Resolve the immutable owner and prove the same logical identity and revision belong to this release.
+	owner, err := l.snapshot.Artifact(l.ctx, entry.ArtifactRevision)
+	if err != nil {
+		return nil, err
+	}
+	selected, err := l.snapshot.ReleaseArtifact(l.ctx, l.version, owner.Kind, owner.Type)
+	if err != nil {
+		return nil, err
+	}
+	if selected.Revision != entry.ArtifactRevision || owner.Revision != entry.ArtifactRevision || selected.Kind != owner.Kind || selected.Type != owner.Type {
+		return nil, postgres.ErrInconsistentState
+	}
+
+	// Select primary bytes or an owned supporting resource, never an opaque program resource.
+	payload := selected.Payload
+	if entry.ResourceName != nil {
+		resource, loadErr := l.snapshot.Resource(l.ctx, owner.Revision, *entry.ResourceName)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		if resource.ArtifactRevision != owner.Revision || resource.Name != *entry.ResourceName || resource.Role == "program" {
+			return nil, postgres.ErrInconsistentState
+		}
+		payload = resource.ByteDescriptor
+	}
+
+	// Admit only integrity-checked JSON documents, then apply retained strict structural and numeric limits.
+	mediaType, _, err := mime.ParseMediaType(payload.MediaType)
+	if err != nil || mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") || !validPayload(payload) {
+		return nil, postgres.ErrInconsistentState
+	}
+	value, err := strictjson.Parse(payload.Bytes)
+	if err != nil {
+		return nil, postgres.ErrInconsistentState
+	}
 	return value, nil
+}
+
+// LoadDocument adapts release-catalog JSON to the offline JSON-LD loader's standards-compatible value model.
+func (l *snapshotDocumentLoader) LoadDocument(uri string) (*ld.RemoteDocument, error) {
+	// Reuse selected-release resolution before converting the result to JSON-Gold's independent document representation.
+	value, err := l.Load(uri)
+	if err != nil {
+		return nil, err
+	}
+	return offline.CatalogJSONLDLoader{uri: value}.LoadDocument(uri)
 }
 
 // SourceMappings lists enriched source mappings using resolved dependency metadata.
@@ -765,12 +894,12 @@ func (s *Service) SourceMappingPackages(ctx context.Context, version string, fil
 		}
 
 		// Reuse schema metadata lookups only within this page's snapshot and selected release.
-		result.Value = make([]model.SourceMappingPackage, 0, len(items))
+		packages := make([]model.SourceMappingPackage, 0, len(items))
 		schemas := make(schemaMetadataCache)
 		for index, item := range items {
 			if index == limit-1 {
 				// Preserve the pagination sentinel without validating or assembling content that callers will not return.
-				result.Value = append(result.Value, model.SourceMappingPackage{Mapping: model.Descriptor{Artifact: item}})
+				packages = append(packages, model.SourceMappingPackage{Mapping: model.Descriptor{Artifact: item}})
 				break
 			}
 
@@ -783,8 +912,10 @@ func (s *Service) SourceMappingPackages(ctx context.Context, version string, fil
 			if err != nil {
 				return err
 			}
-			result.Value = append(result.Value, value)
+			packages = append(packages, value)
 		}
+		// Expose the assembled page only after every returned package passes all dependency and integrity checks.
+		result.Value = packages
 		return nil
 	})
 

@@ -157,7 +157,8 @@ func (s *Server) releaseArtifacts(c *gin.Context) {
 		SchemaVersion: version,
 		Items:         items,
 		NextCursor:    next,
-		Links:         v1.Links{v1.LinkTypeSelf: "/v1/releases/" + version + "/artifacts"},
+		// Retain the effective filters, page size, and continuation token in the server-owned self-link.
+		Links: v1.Links{v1.LinkTypeSelf: collectionSelfLink("/v1/releases/"+version+"/artifacts", values, limit)},
 	})
 }
 
@@ -256,7 +257,8 @@ func (s *Server) artifactHistory(c *gin.Context) {
 		SchemaVersion: result.Snapshot.SchemaVersion,
 		Items:         responseItems,
 		NextCursor:    next,
-		Links:         v1.Links{v1.LinkTypeSelf: "/v1/artifact-kinds/" + kind + "/" + artifactType + "/history"},
+		// Keep historical continuation coordinates in navigation without deriving the path from request authority headers.
+		Links: v1.Links{v1.LinkTypeSelf: collectionSelfLink("/v1/artifact-kinds/"+kind+"/"+artifactType+"/history", values, limit)},
 	})
 }
 

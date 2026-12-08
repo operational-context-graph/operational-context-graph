@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +15,7 @@ import (
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/introspection/release"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/model"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/storage/postgres"
+	schemaartifacts "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts"
 	sourcemapping "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/source-mapping"
 )
 
@@ -50,6 +52,7 @@ func (s *serviceSnapshot) Read(ctx context.Context, fn func(context.Context, rel
 
 // CurrentState returns the fixture's current pointer and activation ceiling.
 func (s *serviceSnapshot) CurrentState() model.CurrentState {
+	// Expose the fixture's captured pointer and ceiling without performing another read or mutating snapshot state.
 	return s.current
 }
 
@@ -214,18 +217,20 @@ func newServiceSnapshot() *serviceSnapshot {
 		// Boolean schema documents exercise valid JSON Schema content without requiring object-shaped payloads.
 		artifacts: map[string]model.Artifact{
 			"source-r1": {
-				Kind:        "schema",
-				Type:        "source",
-				Revision:    "source-r1",
-				SchemaClass: &sourceClass,
-				Payload:     testBytes([]byte("true"), "application/schema+json"),
+				CanonicalURI: "https://example.test/source-r1",
+				Kind:         "schema",
+				Type:         "source",
+				Revision:     "source-r1",
+				SchemaClass:  &sourceClass,
+				Payload:      testBytes([]byte("true"), "application/schema+json"),
 			},
 			"target-r1": {
-				Kind:        "schema",
-				Type:        "target",
-				Revision:    "target-r1",
-				SchemaClass: &targetClass,
-				Payload:     testBytes([]byte("false"), "application/schema+json"),
+				CanonicalURI: "https://example.test/target-r1",
+				Kind:         "schema",
+				Type:         "target",
+				Revision:     "target-r1",
+				SchemaClass:  &targetClass,
+				Payload:      testBytes([]byte("false"), "application/schema+json"),
 			},
 			"mapping-r1": {
 				Kind:                "source-mapping",
@@ -297,6 +302,52 @@ func TestSourceMappingPackageUsesOneSnapshotAndExactBytes(t *testing.T) {
 	assert.Empty(t, result.Value.Mapping.Artifact.Payload.Bytes)
 	assert.Empty(t, result.Value.Mapping.Resources[0].Bytes)
 	assert.NotEmpty(t, snapshot.artifacts["mapping-r1"].Payload.Bytes, "metadata projection must not mutate stored bytes")
+}
+
+// TestDocumentValidationRejectsInvalidStoredValues checks formats and strict syntax before publishing package values.
+func TestDocumentValidationRejectsInvalidStoredValues(t *testing.T) {
+	// Cover invalid schema semantics, duplicate members, unsafe numbers, and excessive nesting independently.
+	for _, raw := range []string{
+		`{"type":17}`,
+		`{"type":"object","type":"string"}`,
+		`{"minimum":9007199254740992}`,
+		`{"minimum":1e400}`,
+		`{"examples":[` + strings.Repeat("[", schemaartifacts.MaxJSONDepth) + "0" + strings.Repeat("]", schemaartifacts.MaxJSONDepth) + `]}`,
+	} {
+		t.Run(raw[:min(len(raw), 50)], func(t *testing.T) {
+			// Replace one source document and refresh integrity metadata so format validation receives the defect.
+			snapshot := newServiceSnapshot()
+			value := snapshot.artifacts["source-r1"]
+			value.Payload = testBytes([]byte(raw), "application/schema+json")
+			snapshot.artifacts[value.Revision] = value
+			service := New(snapshot)
+			// Direct content must reject the document without publishing a successful value.
+			selected, err := service.GetReleaseArtifact(t.Context(), "1.0.0", "schema", "source")
+			require.ErrorIs(t, err, postgres.ErrInconsistentState)
+			assert.Empty(t, selected.Value)
+			// Both package assembly paths must reject the same stored defect without returning partial aggregates.
+			schema, err := service.SchemaPackage(t.Context(), "1.0.0", "source")
+			require.ErrorIs(t, err, postgres.ErrInconsistentState)
+			assert.Empty(t, schema.Value)
+			mapping, err := service.SourceMappingPackage(t.Context(), "1.0.0", "mapping")
+			require.ErrorIs(t, err, postgres.ErrInconsistentState)
+			assert.Empty(t, mapping.Value)
+		})
+	}
+}
+
+// TestMappingPackagePreservesValidatedRawDocuments keeps precise accepted numbers and original digest semantics.
+func TestMappingPackagePreservesValidatedRawDocuments(t *testing.T) {
+	// Arrange accepted boundary integers, precise decimals, and whitespace in a byte-backed source schema.
+	snapshot := newServiceSnapshot()
+	value := snapshot.artifacts["source-r1"]
+	value.Payload = testBytes([]byte(" { \"minimum\": 9007199254740991, \"multipleOf\": 0.000000000000000000000001 } \n"), "application/schema+json")
+	snapshot.artifacts[value.Revision] = value
+	// Assemble through the service, then compare the complete payload descriptor and original immutable fixture.
+	result, err := New(snapshot).SourceMappingPackage(t.Context(), "1.0.0", "mapping")
+	require.NoError(t, err)
+	assert.Equal(t, value.Payload, result.Value.Schemas[0].Artifact.Payload)
+	assert.Equal(t, value.Payload, snapshot.artifacts[value.Revision].Payload)
 }
 
 // TestSourceMappingPropagatesDependencyFailures verifies lookup causes retain
@@ -490,6 +541,34 @@ func TestSchemaPackageRejectsInvalidMediaAndLookupFailures(t *testing.T) {
 			want: postgres.ErrInconsistentState,
 		},
 		{
+			name: "context kind",
+			mutate: func(s *serviceSnapshot) {
+				// Keep the referenced revision present but give it the wrong artifact kind.
+				value := s.artifacts["context-r1"]
+				value.Kind = "schema"
+				s.artifacts["context-r1"] = value
+			},
+			want: postgres.ErrInconsistentState,
+		},
+		{
+			// Deadline failures remain operational rather than becoming corruption errors.
+			name:   "context deadline",
+			mutate: func(s *serviceSnapshot) { s.failures["revision/context-r1"] = context.DeadlineExceeded },
+			want:   context.DeadlineExceeded,
+		},
+		{
+			// Cancellation preserves its original cause for request-level classification.
+			name:   "context cancellation",
+			mutate: func(s *serviceSnapshot) { s.failures["revision/context-r1"] = context.Canceled },
+			want:   context.Canceled,
+		},
+		{
+			// A missing required context contradicts the binding even though ordinary absence uses a not-found sentinel.
+			name:   "context missing",
+			mutate: func(s *serviceSnapshot) { s.failures["revision/context-r1"] = postgres.ErrNotFound },
+			want:   postgres.ErrInconsistentState,
+		},
+		{
 			name:   "bindings",
 			mutate: func(s *serviceSnapshot) { s.failures["bindings"] = context.DeadlineExceeded },
 			want:   context.DeadlineExceeded,
@@ -509,9 +588,10 @@ func TestSchemaPackageRejectsInvalidMediaAndLookupFailures(t *testing.T) {
 			// Add a valid context artifact and binding before injecting the case-specific defect.
 			snapshot := newServiceSnapshot()
 			snapshot.artifacts["context-r1"] = model.Artifact{
-				Kind:     "context",
-				Revision: "context-r1",
-				Payload:  testBytes([]byte(`{"@context":{}}`), `application/ld+json;profile="http://www.w3.org/ns/json-ld#context"`),
+				CanonicalURI: "https://example.test/context-r1",
+				Kind:         "context",
+				Revision:     "context-r1",
+				Payload:      testBytes([]byte(`{"@context":{}}`), `application/ld+json;profile="http://www.w3.org/ns/json-ld#context"`),
 			}
 			snapshot.bindings = []model.SchemaContextBinding{{ContextRevision: "context-r1"}}
 			test.mutate(snapshot)
@@ -520,6 +600,11 @@ func TestSchemaPackageRejectsInvalidMediaAndLookupFailures(t *testing.T) {
 			result, err := New(snapshot).SchemaPackage(t.Context(), "1.0.0", "source")
 			require.ErrorIs(t, err, test.want)
 			assert.Empty(t, result.Value.Contexts)
+			// Error metadata must still identify the current snapshot and successfully selected historical release.
+			current, selected, ok := release.RequestMetadata(err)
+			require.True(t, ok)
+			assert.Equal(t, snapshot.current, current)
+			assert.Equal(t, "1.0.0", selected)
 		})
 	}
 }

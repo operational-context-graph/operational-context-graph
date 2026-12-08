@@ -83,6 +83,7 @@ func (suite *PostgreSQLSuite) TearDownSuite() {
 
 // migrationDirectory locates the component's canonical migrations relative to the integration package.
 func migrationDirectory() string {
+	// Locate the single canonical migration directory relative to this integration package, independent of temporary database paths.
 	return filepath.Join("..", "..", "..", "migrations")
 }
 

@@ -127,6 +127,7 @@ func Load() (*Config, error) {
 
 // LoadFromFile loads defaults, an optional YAML file, and environment overrides.
 func LoadFromFile(path string) (*Config, error) {
+	// Start from fresh defaults, then overlay the optional YAML document without retaining state between loads.
 	cfg := defaults()
 	k := koanf.New(".")
 	if path != "" {
@@ -139,12 +140,14 @@ func LoadFromFile(path string) (*Config, error) {
 		key = strings.TrimPrefix(key, envPrefix)
 		return strings.ReplaceAll(strings.ToLower(key), "__", "."), value
 	}
+	// Environment values override file values before decoding the combined configuration into typed fields.
 	if err := k.Load(env.Provider(".", env.Opt{Prefix: envPrefix, TransformFunc: transform}), nil); err != nil {
 		return nil, fmt.Errorf("load environment: %w", err)
 	}
 	if err := k.Unmarshal("", cfg); err != nil {
 		return nil, fmt.Errorf("decode configuration: %w", err)
 	}
+	// Reject unusable fields or contradictory capacity limits before returning any configuration to startup.
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -183,6 +186,7 @@ func defaults() *Config {
 
 // validate checks field constraints and reserves database capacity outside API admission.
 func (c Config) validate() error {
+	// Validate individual typed fields before evaluating cross-field transport, database, and admission relationships.
 	if err := validator.New().Struct(c); err != nil {
 		return fmt.Errorf("validate configuration: %w", err)
 	}
@@ -202,6 +206,7 @@ func (c Config) validate() error {
 
 // validate requires an absolute PostgreSQL URL and usable pool capacity.
 func (c DatabaseConfig) validate() error {
+	// Require a usable PostgreSQL URL without assessing or overriding user-selected SSL security properties.
 	parsed, err := url.Parse(c.URL)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User == nil || parsed.User.Username() == "" {
 		return fmt.Errorf("validate configuration: database.url must be an absolute PostgreSQL URL")
@@ -209,6 +214,7 @@ func (c DatabaseConfig) validate() error {
 	if parsed.Scheme != "postgres" && parsed.Scheme != "postgresql" {
 		return fmt.Errorf("validate configuration: database.url must use postgres or postgresql")
 	}
+	// Pool bounds must leave positive database capacity outside API admission for readiness probes.
 	if c.PoolMinConnections > c.PoolMaxConnections {
 		return fmt.Errorf("validate configuration: database pool minimum exceeds maximum")
 	}
@@ -220,6 +226,8 @@ func (c DatabaseConfig) validate() error {
 
 // Redacted returns a log-safe summary. It never exposes database credentials.
 func (c Config) Redacted() map[string]any {
+	// Explicitly allowlist operational fields rather than serializing
+	// configuration that could contain credentials or URL parameters.
 	return map[string]any{
 		"server_host":          c.Server.Host,
 		"server_port":          c.Server.Port,

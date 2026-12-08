@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	config "github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/config/introspection"
@@ -12,6 +13,19 @@ import (
 )
 
 var errInvalidRequest = errors.New("invalid request")
+
+// collectionSelfLink retains validated filters and pagination under a server-owned path.
+func collectionSelfLink(path string, values url.Values, limit int) string {
+	// Clone validated query slices so canonical link construction cannot mutate the request's effective parameters.
+	query := make(url.Values, len(values)+1)
+	for key, value := range values {
+		query[key] = append([]string(nil), value...)
+	}
+	// Include the effective page size even when the caller relies on its default.
+	query.Set("limit", strconv.Itoa(limit))
+	// Encode filter and cursor values as data beneath the server-owned relative collection path.
+	return path + "?" + query.Encode()
+}
 
 // ValidateRequestMetadata rejects malformed and over-budget read requests before
 // route-specific parsing or database acquisition, using the configured server limits.

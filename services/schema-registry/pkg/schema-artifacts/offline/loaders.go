@@ -1,6 +1,7 @@
 package offline
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -49,18 +50,32 @@ func (JSONLDLoader) LoadDocument(url string) (*ld.RemoteDocument, error) {
 }
 
 // CatalogJSONLDLoader resolves only caller-supplied release-catalog entries.
-// Values MUST be decoded JSON documents; returned documents share the catalog's data.
+// Values MUST be strictly validated decoded JSON documents.
+// Returned documents are independent copies with JSON-Gold-compatible float64 numbers.
 // A nil or empty catalog rejects every lookup without filesystem or network fallback.
 type CatalogJSONLDLoader map[string]any
 
 // LoadDocument wraps the document stored under the exact url key, or returns an error when that key is absent.
-// It implements [ld.DocumentLoader], sets DocumentURL to url, and does not copy or validate the document.
+// It implements [ld.DocumentLoader] and sets DocumentURL to url.
+// It copies JSON values without changing caller-owned data or retaining json.Number values unsupported by JSON-Gold.
 func (loader CatalogJSONLDLoader) LoadDocument(url string) (*ld.RemoteDocument, error) {
+	// Resolve the exact supplied key and fail closed instead of consulting another document source.
 	document, ok := loader[url]
 	if !ok {
 		return nil, fmt.Errorf("load JSON-LD reference %q: %w", url, errExternalReference)
 	}
-	return &ld.RemoteDocument{DocumentURL: url, Document: document}, nil
+	// Serialize the validated value to reject unsupported Go values and isolate caller-owned containers.
+	data, err := json.Marshal(document)
+	if err != nil {
+		return nil, fmt.Errorf("encode catalog JSON-LD document: %w", err)
+	}
+	// Decode into fresh containers with the float64 numbers expected by JSON-Gold.
+	var copied any
+	if err := json.Unmarshal(data, &copied); err != nil {
+		return nil, fmt.Errorf("decode catalog JSON-LD document: %w", err)
+	}
+	// Preserve the retrieval URI as the base for references inside the copied document.
+	return &ld.RemoteDocument{DocumentURL: url, Document: copied}, nil
 }
 
 // NewJSONSchemaCompiler returns a JSON Schema compiler that rejects external document lookups.

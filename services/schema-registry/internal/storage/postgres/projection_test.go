@@ -312,6 +312,10 @@ func TestProjectionRowsNormalizesPrefixIdentifiers(t *testing.T) {
 			require.NoError(t, err)
 			// SQL tuple order differs from encoded order when one field prefixes another.
 			short := []string{"a", "", "", "", "", "", "", "", "", "", ""}
+			if family == model.ProjectionArtifact {
+				// Artifact rows include three independent immutable-coordinate and reachability fields beyond the shared prefix.
+				short = append(short, "", "", "")
+			}
 			long := append([]string(nil), short...)
 			long[0] = "aa"
 			values := [][]any{{projectionRow(short...)}, {projectionRow(long...)}}
@@ -389,6 +393,9 @@ func TestArtifactVerifiesImmutableContent(t *testing.T) {
 			tx.On("Query", mock.Anything, sqlContains("SELECT DISTINCT selection.schema_version"), []any{"rev-1"}).Return(selections, test.selectionErr).Once()
 
 			// Require complete failure without leaked content, or exact content after successful verification.
+			if test.want == nil || test.payloadDrift {
+				tx.On("QueryRow", mock.Anything, sqlContains("SELECT EXISTS (SELECT 1 FROM schema_registry.activated_revision_reachability"), []any{"rev-1"}).Return(valueRow(true)).Once()
+			}
 			value, err := (&Snapshot{tx: tx}).Artifact(t.Context(), "rev-1")
 			require.ErrorIs(t, err, test.want)
 			if test.want != nil {
@@ -400,6 +407,86 @@ func TestArtifactVerifiesImmutableContent(t *testing.T) {
 			// Verify selection cursor cleanup and complete use of the arranged database phases.
 			if test.selectionErr == nil {
 				require.True(t, selections.closed)
+			}
+			tx.AssertExpectations(t)
+		})
+	}
+}
+
+// TestHistoryMembershipUsesAuthoritativeManifests detects deleted selections independently of returned history rows.
+func TestHistoryMembershipUsesAuthoritativeManifests(t *testing.T) {
+	// Load and canonicalize an independent authoritative fixture before arranging any simulated database rows.
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "fixtures", "manifest", "valid-initial.json"))
+	require.NoError(t, err)
+	raw, err = jcs.Transform(raw)
+	require.NoError(t, err)
+	revision, different := "rev-1", "other-r1"
+	cause := errors.New("history read failed")
+	for _, test := range []struct {
+		name     string
+		typeName string
+		selected *string
+		phase    string
+		want     error
+	}{
+		// Valid membership and legitimate absence establish successful baselines before introducing projection defects.
+		{name: "matching membership", typeName: "device", selected: &revision},
+		{name: "genuinely absent", typeName: "missing"},
+		// Missing, extra, and changed selections must disagree with the manifest-derived revision.
+		{name: "missing selection", typeName: "device", want: ErrInconsistentState},
+		{name: "extra selection", typeName: "missing", selected: &revision, want: ErrInconsistentState},
+		{name: "changed selection", typeName: "device", selected: &different, want: ErrInconsistentState},
+		// Parsing, query, scan, and terminal iteration failures exercise separate failure phases.
+		{name: "malformed manifest", typeName: "device", selected: &revision, phase: "manifest", want: ErrInconsistentState},
+		{name: "query failure", phase: "query", want: cause},
+		{name: "scan failure", phase: "scan", want: cause},
+		{name: "terminal failure", phase: "iteration", want: cause},
+		// Correct requested membership must not conceal corruption elsewhere in the artifact family.
+		{name: "other artifact drift", typeName: "device", selected: &revision, phase: "projection", want: ErrInconsistentState},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Start from one valid manifest-backed history row, then inject only the selected phase's defect.
+			tx := new(queryTestTx)
+			tx.Test(t)
+			rows := &queryTestRows{values: [][]any{{"1.0.0", raw, test.selected}}}
+			switch test.phase {
+			case "manifest":
+				rows.values[0][1] = []byte("{}")
+			case "scan":
+				rows.scanErr = cause
+			case "iteration":
+				rows.values = nil
+				rows.rowErr = cause
+			}
+			// Configure query delivery separately from later parsing and row-iteration behavior.
+			if test.phase == "query" {
+				tx.On(
+					"Query",
+					mock.Anything,
+					sqlContains("SELECT release.schema_version, release.manifest_bytes"),
+					mock.Anything,
+				).Return(nil, cause).Once()
+			} else {
+				tx.On(
+					"Query",
+					mock.Anything,
+					sqlContains("SELECT release.schema_version, release.manifest_bytes"),
+					[]any{"schema", test.typeName, int64(1)},
+				).Return(rows, nil).Once()
+			}
+			// Only matched memberships proceed to full artifact projection verification after the history cursor closes.
+			if test.name == "matching membership" || test.phase == "projection" {
+				projection := expectVerifiedProjection(t, tx, model.ProjectionArtifact)
+				if test.phase == "projection" {
+					projection.values = nil
+				}
+			}
+			// Require the intended classification, cursor cleanup, and complete consumption of mocked database calls.
+			err := (&Snapshot{tx: tx}).verifyHistoryMembership(t.Context(), "schema", test.typeName, 1)
+			require.ErrorIs(t, err, test.want)
+			if test.phase != "query" {
+				require.True(t, rows.closed)
 			}
 			tx.AssertExpectations(t)
 		})
@@ -430,8 +517,18 @@ func TestReleaseArtifactsVerifiesDependencyMembership(t *testing.T) {
 				// Preserve operational causes and stop before selection when dependency evidence cannot be read.
 				query, err := projectionQuery(model.ProjectionDependency)
 				require.NoError(t, err)
-				tx.On("QueryRow", mock.Anything, sqlContains("SELECT EXISTS (SELECT 1 FROM schema_registry.releases"), []any{"1.0.0"}).Return(valueRow(true)).Once()
-				tx.On("Query", mock.Anything, query, []any{"1.0.0"}).Return(nil, queryErr).Once()
+				tx.On(
+					"QueryRow",
+					mock.Anything,
+					sqlContains("SELECT EXISTS (SELECT 1 FROM schema_registry.releases"),
+					[]any{"1.0.0"},
+				).Return(valueRow(true)).Once()
+				tx.On(
+					"Query",
+					mock.Anything,
+					query,
+					[]any{"1.0.0"},
+				).Return(nil, queryErr).Once()
 			} else if test.filter.DependsOnRevision != "" {
 				rows := expectVerifiedProjection(t, tx, model.ProjectionDependency)
 				if test.corrupt {
@@ -617,7 +714,7 @@ func TestValidBytesEnforcesExactSizeDigestAndProfile(t *testing.T) {
 // TestArtifactProjectionRejectsMalformedExtensionRows verifies invalid projection encoding or extension JSON returns no partial rows and closes the cursor.
 func TestArtifactProjectionRejectsMalformedExtensionRows(t *testing.T) {
 	// Cover missing encoded fields, invalid hexadecimal extension bytes, and valid hex containing incomplete JSON.
-	for _, value := range []string{"missing-fields", strings.Repeat(":", 10) + "zz", strings.Repeat(":", 10) + "7b"} {
+	for _, value := range []string{"missing-fields", strings.Repeat(":", 10) + "zz:::", strings.Repeat(":", 10) + "7b:::"} {
 		// Return each malformed value through the real projection-row normalization path.
 		tx := new(queryTestTx)
 		tx.Test(t)

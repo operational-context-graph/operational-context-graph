@@ -2,6 +2,9 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -99,4 +102,53 @@ func (suite *readStoreSuite) TestContextAndURIReadRelationships() {
 
 	// Completing the read boundary must return its connection to the pool.
 	require.Zero(t, pool.Stat().AcquiredConns())
+}
+
+// TestMaximumURIExactLookup verifies incompressible URI keys retain the inclusive byte boundary and exact lookup semantics.
+func (suite *readStoreSuite) TestMaximumURIExactLookup() {
+	// Build an incompressible URI at the inclusive byte boundary instead of relying on compressible repeated characters.
+	bytes := make([]byte, 8192)
+	_, err := rand.Read(bytes)
+	suite.Require().NoError(err)
+	uri := "https://example.test/" + base64.RawURLEncoding.EncodeToString(bytes)
+	uri = uri[:8192]
+	fixture := registryFixture{
+		version: "1.0.0",
+		artifacts: []artifact.Artifact{
+			fixtureSchema("device", "device-r1", "1.0.0", []byte("true"), nil),
+		},
+		uris: []manifest.URIEntry{{URI: uri, ArtifactRevision: "device-r1"}},
+	}
+
+	// Validate the full release before loading its exact URI alias and externally supplied visibility state.
+	parsed, validation := fixtureManifest(suite.T(), fixture)
+	_, err = manifest.Validate(parsed.Raw, validation)
+	suite.Require().NoError(err)
+	_, err = loadValidatedFixture(suite.T(), suite.Context, suite.Database, fixture)
+	suite.Require().NoError(err)
+	suite.Require().NoError(prepopulateReadModelState(suite.Context, suite.Database, "1.0.0", map[string]int64{"1.0.0": 1}))
+	store := suite.newReadStore()
+
+	// A production snapshot must recover the unchanged exact key and its selected immutable target.
+	suite.Require().NoError(store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
+		entry, err := snapshot.URIEntry(ctx, "1.0.0", uri)
+		if err != nil {
+			return err
+		}
+		suite.Equal(uri, entry.URI)
+		suite.Equal("device-r1", entry.ArtifactRevision)
+		return nil
+	}))
+
+	// Case changes, truncation, and a final-character change remain distinct keys despite sharing almost all bytes.
+	for _, different := range []string{
+		strings.Replace(uri, "example.test", "EXAMPLE.test", 1),
+		uri[:8191],
+		uri[:8191] + ".",
+	} {
+		suite.ErrorIs(store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
+			_, err := snapshot.URIEntry(ctx, "1.0.0", different)
+			return err
+		}), storage.ErrNotFound)
+	}
 }

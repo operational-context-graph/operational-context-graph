@@ -26,6 +26,21 @@ type readStoreSuite struct {
 	PostgreSQLSuite
 }
 
+// newReadStore connects production readers to the suite's already populated, complete fixture state.
+func (suite *readStoreSuite) newReadStore() *storage.Store {
+	// Give this test its own pool and register cleanup before constructing the production read boundary.
+	pool, err := pgxpool.New(suite.Context, suite.DatabaseURL)
+	suite.Require().NoError(err)
+	suite.T().Cleanup(pool.Close)
+	// Use finite acquisition and transaction budgets while reading the suite's already populated fixture state.
+	store, err := storage.NewStore(pool, storage.Timeouts{
+		Acquire: 5 * time.Second, Query: 5 * time.Second, Statement: 5 * time.Second,
+		Lock: time.Second, IdleInTransaction: 5 * time.Second,
+	})
+	suite.Require().NoError(err)
+	return store
+}
+
 // candidateStore persists a complete activated candidate release and supplies a bounded production read store with test-owned cleanup.
 func (suite *readStoreSuite) candidateStore() *storage.Store {
 	// Persist complete mapping candidates and explicitly supply their activated visibility state.
@@ -94,6 +109,44 @@ func (suite *readStoreSuite) TestReleaseMetadataDrift() {
 		strings.Repeat("b", 40),
 		"8.0.0",
 	)
+}
+
+// TestImmutableArtifactIdentityDrift rejects changes to artifact coordinates while release selections remain unchanged.
+func (suite *readStoreSuite) TestImmutableArtifactIdentityDrift() {
+	// Build a complete candidate release and enumerate selected, collection, and immutable storage reads.
+	store := suite.candidateStore()
+	reads := []struct {
+		name string
+		read func(context.Context, *storage.Snapshot) error
+	}{
+		{"selected", func(ctx context.Context, snapshot *storage.Snapshot) error {
+			_, err := snapshot.ReleaseArtifact(ctx, "8.0.0", "schema", "candidate-entity")
+			return err
+		}},
+		{"metadata", func(ctx context.Context, snapshot *storage.Snapshot) error {
+			_, err := snapshot.ReleaseArtifactMetadata(ctx, "8.0.0", "schema", "candidate-entity")
+			return err
+		}},
+		{"collection", func(ctx context.Context, snapshot *storage.Snapshot) error {
+			_, err := snapshot.ReleaseArtifacts(ctx, "8.0.0", model.ArtifactFilter{}, nil, nil, 1)
+			return err
+		}},
+		{"immutable", func(ctx context.Context, snapshot *storage.Snapshot) error {
+			_, err := snapshot.Artifact(ctx, "candidate-entity-r1")
+			return err
+		}},
+	}
+	// Establish successful storage baselines so failures cannot come from an invalid fixture.
+	for _, read := range reads {
+		suite.Require().NoError(store.Read(suite.Context, read.read), read.name)
+	}
+	// Change only the immutable row's logical type, without bypassing any PostgreSQL constraint.
+	_, err := suite.Database.ExecContext(suite.Context, `UPDATE schema_registry.artifacts SET artifact_type = 'changed-entity' WHERE artifact_revision = 'candidate-entity-r1'`)
+	suite.Require().NoError(err)
+	// Every affected read must detect the mismatch between immutable identity and authoritative selection coordinates.
+	for _, read := range reads {
+		suite.ErrorIs(store.Read(suite.Context, read.read), storage.ErrInconsistentState, read.name)
+	}
 }
 
 // TestCandidateMappingsAndParameterizedFilters verifies exact resolved filters, shared source candidates, unique
@@ -700,6 +753,92 @@ WHERE schema_version = '2.0.0'`)
 	require.NoError(t, err)
 }
 
+// TestMissingReachabilityIsInconsistent distinguishes missing required evidence from unknown and inactive-only revisions.
+func (suite *readStoreSuite) TestMissingReachabilityIsInconsistent() {
+	// Add an inactive-only artifact beside the complete activated fixture to distinguish hiding from corruption.
+	store := suite.candidateStore()
+	inactive := registryFixture{version: "9.0.0", artifacts: []artifact.Artifact{
+		fixtureSchema("inactive", "inactive-r1", "9.0.0", []byte("true"), nil),
+	}}
+	_, err := loadValidatedFixture(suite.T(), suite.Context, suite.Database, inactive)
+	suite.Require().NoError(err)
+	// Apply identical visibility expectations to primary content and each revision-owned relationship query.
+	reads := []func(context.Context, *storage.Snapshot, string) error{
+		func(ctx context.Context, snapshot *storage.Snapshot, revision string) error {
+			_, readErr := snapshot.Artifact(ctx, revision)
+			return readErr
+		},
+		func(ctx context.Context, snapshot *storage.Snapshot, revision string) error {
+			_, readErr := snapshot.Resources(ctx, revision)
+			return readErr
+		},
+		func(ctx context.Context, snapshot *storage.Snapshot, revision string) error {
+			_, readErr := snapshot.Resource(ctx, revision, "shared.bin")
+			return readErr
+		},
+		func(ctx context.Context, snapshot *storage.Snapshot, revision string) error {
+			_, readErr := snapshot.Dependencies(ctx, revision)
+			return readErr
+		},
+	}
+	// Activated data succeeds initially, while unknown and inactive-only revisions remain indistinguishable as not found.
+	for _, read := range reads {
+		suite.Require().NoError(store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
+			return read(ctx, snapshot, "candidate-mapping-0-r1")
+		}))
+		for _, revision := range []string{"inactive-r1", "unknown-r1"} {
+			suite.ErrorIs(store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
+				return read(ctx, snapshot, revision)
+			}), storage.ErrNotFound)
+		}
+	}
+	// Remove only required reachability; leave the active selections and authoritative manifests unchanged.
+	_, err = suite.Database.ExecContext(suite.Context, `DELETE FROM schema_registry.activated_revision_reachability WHERE artifact_revision = 'candidate-mapping-0-r1'`)
+	suite.Require().NoError(err)
+	for _, read := range reads {
+		suite.ErrorIs(store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
+			return read(ctx, snapshot, "candidate-mapping-0-r1")
+		}), storage.ErrInconsistentState)
+	}
+}
+
+// TestSelectedBooleanSchemaRequiresReachability covers selected reads without references or resource lookups.
+func (suite *readStoreSuite) TestSelectedBooleanSchemaRequiresReachability() {
+	// Use a reference-free boolean document so no dependency or resource lookup can mask a selected-read gap.
+	fixture := registryFixture{version: "1.0.0", artifacts: []artifact.Artifact{
+		fixtureSchema("boolean", "boolean-r1", "1.0.0", []byte("true"), nil),
+	}}
+	_, err := loadValidatedFixture(suite.T(), suite.Context, suite.Database, fixture)
+	suite.Require().NoError(err)
+	suite.Require().NoError(prepopulateReadModelState(suite.Context, suite.Database, "1.0.0", map[string]int64{"1.0.0": 1}))
+	store := suite.newReadStore()
+	// Cover both selected descriptor variants and the selected artifact collection through the shared projection check.
+	reads := []func(context.Context, *storage.Snapshot) error{
+		func(ctx context.Context, snapshot *storage.Snapshot) error {
+			_, readErr := snapshot.ReleaseArtifact(ctx, "1.0.0", "schema", "boolean")
+			return readErr
+		},
+		func(ctx context.Context, snapshot *storage.Snapshot) error {
+			_, readErr := snapshot.ReleaseArtifactMetadata(ctx, "1.0.0", "schema", "boolean")
+			return readErr
+		},
+		func(ctx context.Context, snapshot *storage.Snapshot) error {
+			_, readErr := snapshot.ReleaseArtifacts(ctx, "1.0.0", model.ArtifactFilter{}, nil, nil, 1)
+			return readErr
+		},
+	}
+	// Prove every selected storage path succeeds before removing only its required reachability evidence.
+	for _, read := range reads {
+		suite.Require().NoError(store.Read(suite.Context, read))
+	}
+	_, err = suite.Database.ExecContext(suite.Context, `DELETE FROM schema_registry.activated_revision_reachability WHERE artifact_revision = 'boolean-r1'`)
+	suite.Require().NoError(err)
+	// Every selected storage path must now report inconsistent state without relying on HTTP relationship enrichment.
+	for _, read := range reads {
+		suite.ErrorIs(store.Read(suite.Context, read), storage.ErrInconsistentState)
+	}
+}
+
 // TestReadStoreVisibilityAndSnapshots verifies activated-only visibility, immutable paging ceilings, revision reuse,
 // authoritative changes, corruption detection, and connection release.
 func (suite *readStoreSuite) TestReadStoreVisibilityAndSnapshots() {
@@ -862,6 +1001,65 @@ func (suite *readStoreSuite) TestReadStoreVisibilityAndSnapshots() {
 	err = store.Read(cancelled, func(context.Context, *storage.Snapshot) error { return nil })
 	require.Error(t, err)
 	require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == 0 }, time.Second, 10*time.Millisecond)
+}
+
+// TestHistoryDetectsDeletedSelections checks older, continuation-only, and entirely missing normalized history memberships.
+func (suite *readStoreSuite) TestHistoryDetectsDeletedSelections() {
+	// Populate three complete historical snapshots that reuse a logical schema identity.
+	for _, fixture := range fixtureCatalog(suite.T())[:3] {
+		_, err := loadValidatedFixture(suite.T(), suite.Context, suite.Database, fixture)
+		suite.Require().NoError(err)
+	}
+	suite.Require().NoError(prepopulateReadModelState(suite.Context, suite.Database, "2.0.0", map[string]int64{
+		"1.0.0": 1, "1.1.0": 2, "2.0.0": 3,
+	}))
+	store := suite.newReadStore()
+	// Verify initial and continuation storage positions before corrupting any normalized history memberships.
+	before := int64(3)
+	for _, beforeSequence := range []*int64{nil, &before} {
+		suite.Require().NoError(store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
+			_, err := snapshot.ArtifactHistory(ctx, "schema", "device", beforeSequence, 3, 1)
+			return err
+		}))
+	}
+	// The newest selection stays valid while the oldest manifest loses its normalized selection.
+	_, err := suite.Database.ExecContext(suite.Context, `DELETE FROM schema_registry.release_artifacts WHERE schema_version = '1.0.0' AND artifact_type = 'device'`)
+	suite.Require().NoError(err)
+	for _, statement := range []string{
+		`DELETE FROM schema_registry.release_artifacts WHERE schema_version = '1.1.0' AND artifact_type = 'device'`,
+		`DELETE FROM schema_registry.release_artifacts WHERE artifact_type = 'device'`,
+	} {
+		// Recheck both storage positions after each progressively larger membership deletion.
+		for _, beforeSequence := range []*int64{nil, &before} {
+			suite.ErrorIs(store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
+				items, readErr := snapshot.ArtifactHistory(ctx, "schema", "device", beforeSequence, 3, 1)
+				suite.Nil(items)
+				return readErr
+			}), storage.ErrInconsistentState)
+		}
+		_, err = suite.Database.ExecContext(suite.Context, statement)
+		suite.Require().NoError(err)
+	}
+	// No normalized selections remain, but the manifests still require all three history memberships.
+	suite.ErrorIs(store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
+		items, err := snapshot.ArtifactHistory(ctx, "schema", "device", nil, 3, 1)
+		suite.Nil(items)
+		return err
+	}), storage.ErrInconsistentState)
+}
+
+// TestHistoryDetectsDeletedOnlySelection prevents an absent one-release history from becoming a successful empty result.
+func (suite *readStoreSuite) TestHistoryDetectsDeletedOnlySelection() {
+	// Remove the sole normalized source selection while retaining its authoritative manifest and activated fixture.
+	store := suite.candidateStore()
+	_, err := suite.Database.ExecContext(suite.Context, `DELETE FROM schema_registry.release_artifacts WHERE artifact_revision = 'candidate-source-r1'`)
+	suite.Require().NoError(err)
+	// The history reader must reject the missing membership rather than treating the logical identity as absent.
+	suite.ErrorIs(store.Read(suite.Context, func(ctx context.Context, snapshot *storage.Snapshot) error {
+		items, err := snapshot.ArtifactHistory(ctx, "schema", "candidate-source", nil, 1, 1)
+		suite.Nil(items)
+		return err
+	}), storage.ErrInconsistentState)
 }
 
 // TestArtifactHistoryRejectsCorruptHistoricalProjection verifies historical artifact selections receive integrity

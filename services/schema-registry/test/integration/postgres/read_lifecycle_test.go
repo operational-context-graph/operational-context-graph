@@ -27,6 +27,7 @@ type cancelQueryOnce struct {
 
 // TraceQueryStart cancels exactly one matching boundary statement while leaving subsequent recovery reads unaffected.
 func (tracer *cancelQueryOnce) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	// Atomically claim the configured boundary failure once so later requests can demonstrate cleanup and recovery.
 	if strings.HasPrefix(data.SQL, tracer.prefix) && tracer.used.CompareAndSwap(false, true) {
 		canceled, cancel := context.WithCancel(ctx)
 		cancel()
@@ -36,7 +37,9 @@ func (tracer *cancelQueryOnce) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
 }
 
 // TraceQueryEnd completes the tracer contract without altering transaction cleanup evidence.
-func (*cancelQueryOnce) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*cancelQueryOnce) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+	// Do not inject further failures during completion; rollback and subsequent reads must execute through normal driver behavior.
+}
 
 // TestReadBoundaryFailuresReleaseConnectionsAndRecover verifies begin, timeout-setup, callback, and commit failures
 // preserve causes, release connections, and permit later reads.

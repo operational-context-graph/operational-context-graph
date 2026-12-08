@@ -40,21 +40,22 @@ func (r artifactTestReader) Read(ctx context.Context, fn func(context.Context, r
 
 // artifactTestSnapshot models visible releases, immutable artifacts, selected relationships, filters, and injected lookup failures.
 type artifactTestSnapshot struct {
-	current       model.CurrentState
-	releases      map[string]model.Release
-	artifacts     map[string]model.Artifact
-	selections    map[string]model.Artifact
-	collections   map[string][]model.Artifact
-	history       []model.ReleaseArtifact
-	resources     map[string][]model.Resource
-	dependencies  map[string][]model.Dependency
-	mappings      map[string]model.SourceMappingDetail
-	uris          map[string]model.URIEntry
-	bindings      map[string][]model.SchemaContextBinding
-	stores        map[string][]model.StorageEntry
-	artifactErr   error
-	resourceErr   error
-	dependencyErr error
+	current        model.CurrentState
+	releases       map[string]model.Release
+	artifacts      map[string]model.Artifact
+	selections     map[string]model.Artifact
+	collections    map[string][]model.Artifact
+	history        []model.ReleaseArtifact
+	resources      map[string][]model.Resource
+	dependencies   map[string][]model.Dependency
+	mappings       map[string]model.SourceMappingDetail
+	uris           map[string]model.URIEntry
+	bindings       map[string][]model.SchemaContextBinding
+	stores         map[string][]model.StorageEntry
+	artifactErr    error
+	revisionErrors map[string]error
+	resourceErr    error
+	dependencyErr  error
 }
 
 // CurrentState supplies the current pointer and immutable activation ceiling.
@@ -93,6 +94,10 @@ func (*artifactTestSnapshot) IsAncestor(context.Context, string, string) (bool, 
 
 // Artifact supplies immutable revision content or a controlled absence or integrity failure.
 func (s *artifactTestSnapshot) Artifact(_ context.Context, revision string) (model.Artifact, error) {
+	// Apply revision-specific failures first so tests can fail a later dependency without disrupting initial selection.
+	if err := s.revisionErrors[revision]; err != nil {
+		return model.Artifact{}, err
+	}
 	// Inject boundary failures before exact revision lookup; map absence stands in for unreachable content.
 	if s.artifactErr != nil {
 		return model.Artifact{}, s.artifactErr

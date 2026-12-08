@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
 
@@ -254,29 +255,136 @@ WHERE namespace.nspname = 'schema_registry'
 	require.NoError(t, err)
 }
 
+// TestMaximumURIStorageAndHashCollisions verifies index-safe URI keys without treating colliding hashes as duplicate URIs.
+func (suite *migrationsSuite) TestMaximumURIStorageAndHashCollisions() {
+	// Create the owning release and confirm the server uses the ordinary page size underlying B-tree limits.
+	_, err := suite.Database.ExecContext(
+		suite.Context,
+		`
+INSERT INTO schema_registry.releases (schema_version, manifest_digest, manifest_bytes, source_repository, source_commit)
+VALUES ('1.0.0', $1, '{}', 'https://example.test/repository', $2)`,
+		digest('a'),
+		strings.Repeat("a", 40),
+	)
+	suite.Require().NoError(err)
+	var blockSize string
+	suite.Require().NoError(suite.Database.QueryRowContext(suite.Context, `SHOW block_size`).Scan(&blockSize))
+	suite.Equal("8192", blockSize)
+
+	// Generate an incompressible identifier at the accepted byte boundary and insert both canonical and catalog keys.
+	bytes := make([]byte, 8192)
+	_, err = rand.Read(bytes)
+	suite.Require().NoError(err)
+	uri := ("https://example.test/" + base64.RawURLEncoding.EncodeToString(bytes))[:8192]
+	insertArtifact(suite.T(), suite.Context, suite.Database, "boundary-r1", "boundary", uri)
+	_, err = suite.Database.ExecContext(
+		suite.Context,
+		`INSERT INTO schema_registry.uri_catalog_entries (schema_version, uri, artifact_revision) VALUES ('1.0.0', $1, 'boundary-r1')`,
+		uri,
+	)
+	suite.Require().NoError(err)
+
+	// Verify exact retention and prove compression cannot shrink the fixture below the former B-tree tuple limit.
+	var stored string
+	var storedSize int
+	suite.Require().NoError(suite.Database.QueryRowContext(suite.Context, `SELECT canonical_uri, pg_column_size(canonical_uri) FROM schema_registry.artifacts WHERE artifact_revision = 'boundary-r1'`).Scan(&stored, &storedSize))
+	suite.Equal(uri, stored)
+	suite.Greater(storedSize, 2704, "the fixture must exceed the ordinary B-tree tuple limit after compression")
+
+	// Exact duplicate canonical URIs and release catalog keys must still violate their exclusion constraints.
+	for _, duplicate := range []struct {
+		query string
+		args  []any
+	}{
+		{
+			query: `INSERT INTO schema_registry.artifacts (artifact_revision, kind, artifact_type, created_under_schema_version, schema_class, canonical_uri, payload_media_type, payload_digest, payload_size, payload_bytes) VALUES ('duplicate-r1', 'schema', 'duplicate', '1.0.0', 'entity-type', $1, 'application/schema+json', $2, 0, '')`,
+			args:  []any{uri, digest('a')},
+		},
+		{
+			query: `INSERT INTO schema_registry.uri_catalog_entries (schema_version, uri, artifact_revision) VALUES ('1.0.0', $1, 'boundary-r1')`,
+			args:  []any{uri},
+		},
+	} {
+		_, err = suite.Database.ExecContext(suite.Context, duplicate.query, duplicate.args...)
+		var databaseErr *pgconn.PgError
+		suite.Require().ErrorAs(err, &databaseErr)
+		suite.Equal("23P01", databaseErr.Code, "exact duplicate keys must violate the exclusion constraint")
+	}
+
+	// PostgreSQL hashes are not unique identities. Exercise real collisions and require exact equality rechecks.
+	for index, prefix := range []string{"", "1.0.0:"} {
+		// Find distinct identifiers with the same native hash for each constraint's actual indexed expression.
+		var first, second string
+		suite.Require().NoError(suite.Database.QueryRowContext(suite.Context, `
+SELECT min(uri), max(uri) FROM (
+  SELECT 'https://collision.example/' || number AS uri,
+         hashtext($1 || 'https://collision.example/' || number) AS hash
+  FROM generate_series(1, 500000) AS number
+) AS candidates GROUP BY hash HAVING count(*) > 1 LIMIT 1`, prefix).Scan(&first, &second))
+		suite.Require().NotEqual(first, second)
+		if index == 0 {
+			// Canonical URI uniqueness compares the full strings, so both colliding artifact identifiers remain insertable.
+			insertArtifact(suite.T(), suite.Context, suite.Database, "collision-a", "collision-a", first)
+			insertArtifact(suite.T(), suite.Context, suite.Database, "collision-b", "collision-b", second)
+			continue
+		}
+		for _, key := range []string{first, second} {
+			// The compound catalog constraint also admits both keys, and exact lookup must recover the requested string.
+			_, err := suite.Database.ExecContext(suite.Context, `INSERT INTO schema_registry.uri_catalog_entries (schema_version, uri, artifact_revision) VALUES ('1.0.0', $1, 'boundary-r1')`, key)
+			suite.Require().NoError(err, "distinct exact keys with identical hashes remain valid")
+			var value string
+			suite.Require().NoError(suite.Database.QueryRowContext(suite.Context, `SELECT uri FROM schema_registry.uri_catalog_entries WHERE (schema_version || ':' || uri) = ('1.0.0:' || $1)`, key).Scan(&value))
+			suite.Equal(key, value)
+		}
+	}
+}
+
 // digest supplies a syntactically valid fixed digest for constraint tests, not byte-integrity verification.
 // The ignored argument keeps fixture call sites distinct without implying different digest values.
 func digest(_ byte) string {
+	// Supply valid digest syntax only; these migration constraint fixtures do not assert content-integrity agreement.
 	return "sha-256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 }
 
 // insertArtifact supplies a structurally valid schema row for uniqueness, reference, and privilege checks.
 func insertArtifact(t *testing.T, ctx context.Context, conn *sql.DB, revision, artifactType, uri string) {
 	t.Helper()
-	_, err := conn.ExecContext(ctx, `INSERT INTO schema_registry.artifacts (artifact_revision, kind, artifact_type, created_under_schema_version, schema_class, canonical_uri, payload_media_type, payload_digest, payload_size, payload_bytes) VALUES ($1, 'schema', $2, '1.0.0', 'entity-type', $3, 'application/schema+json', $4, 0, '')`, revision, artifactType, uri, digest('a'))
+	// Insert an empty schema row with caller-selected identity coordinates, then fail at the caller if constraints reject it.
+	_, err := conn.ExecContext(
+		ctx,
+		`
+INSERT INTO schema_registry.artifacts
+	(artifact_revision, kind, artifact_type, created_under_schema_version, schema_class,
+	 canonical_uri, payload_media_type, payload_digest, payload_size, payload_bytes)
+VALUES ($1, 'schema', $2, '1.0.0', 'entity-type', $3, 'application/schema+json', $4, 0, '')`,
+		revision,
+		artifactType,
+		uri,
+		digest('a'),
+	)
 	require.NoError(t, err)
 }
 
 // insertResource supplies an empty program resource so mapping foreign-key tests have an existing target.
 func insertResource(t *testing.T, ctx context.Context, conn *sql.DB, revision, name string) {
 	t.Helper()
-	_, err := conn.ExecContext(ctx, `INSERT INTO schema_registry.artifact_resources (artifact_revision, name, role, media_type, digest, size, bytes) VALUES ($1, $2, 'program', 'application/octet-stream', $3, 0, '')`, revision, name, digest('a'))
+	// Provide a concrete foreign-key target for mapping tests without adding any executable program interpretation.
+	_, err := conn.ExecContext(
+		ctx,
+		`
+INSERT INTO schema_registry.artifact_resources (artifact_revision, name, role, media_type, digest, size, bytes)
+VALUES ($1, $2, 'program', 'application/octet-stream', $3, 0, '')`,
+		revision,
+		name,
+		digest('a'),
+	)
 	require.NoError(t, err)
 }
 
 // replaceDatabaseUser builds a test login URL while preserving the disposable database's endpoint and options.
 // It panics if the test-supplied URL is malformed.
 func replaceDatabaseUser(databaseURL, user, password string) string {
+	// Parse the test-owned endpoint, replace only login information, and preserve its transport and connection parameters.
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
 		panic(err)
@@ -288,6 +396,7 @@ func replaceDatabaseUser(databaseURL, user, password string) string {
 // randomPassword generates an ephemeral runtime-test credential instead of embedding a reusable secret.
 func randomPassword(t *testing.T) string {
 	t.Helper()
+	// Generate fresh random bytes per test login, then encode them without storing a reusable plaintext credential in source.
 	bytes := make([]byte, 32)
 	_, err := rand.Read(bytes)
 	require.NoError(t, err)
@@ -296,5 +405,6 @@ func randomPassword(t *testing.T) string {
 
 // quoteLiteral escapes a test-generated role password for DDL, where PostgreSQL does not accept parameter placeholders.
 func quoteLiteral(value string) string {
+	// Escape generated credential literals for administrative test DDL; runtime queries continue to use bound parameters.
 	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }

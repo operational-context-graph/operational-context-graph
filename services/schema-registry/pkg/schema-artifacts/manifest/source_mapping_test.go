@@ -278,6 +278,7 @@ func TestSharedArtifactBytesDoNotAffectMetadataComparisons(t *testing.T) {
 
 // TestManifestFormatAcceptsMultipleMaximumSizePrograms verifies each resource's exact-byte input limit independently.
 func TestManifestFormatAcceptsMultipleMaximumSizePrograms(t *testing.T) {
+	// Replace one mapping's programs with several individually maximum-sized opaque resources, without imposing an aggregate response limit.
 	m, context := mappingClosure(t)
 	key := artifactmodel.Dependency{Kind: artifactmodel.KindSourceMapping, Type: "mapping-a", Revision: "mapping-a-r1"}
 	item := context.Artifacts[key]
@@ -292,6 +293,7 @@ func TestManifestFormatAcceptsMultipleMaximumSizePrograms(t *testing.T) {
 		}
 		item.Resources = append(item.Resources, resource)
 	}
+	// Rebind the descriptor's condition and ordered transformations to the new exact program names and digests.
 	var document map[string]any
 	require.NoError(t, json.Unmarshal(item.PayloadBytes, &document))
 	programs := document["programs"].(map[string]any)
@@ -304,6 +306,7 @@ func TestManifestFormatAcceptsMultipleMaximumSizePrograms(t *testing.T) {
 	payload, err := json.Marshal(document)
 	require.NoError(t, err)
 	item.PayloadBytes, item.Payload = payload, descriptor(payload, "application/vnd.apeiro.ocg.source-mapping.v1+json", "artifacts/mapping-a.json")
+	// Update both authoritative metadata and byte-backed context before validating the complete unchanged release closure.
 	context.Artifacts[key] = item
 	m.Artifacts[3] = item.Metadata()
 	require.NoError(t, m.Validate(context))

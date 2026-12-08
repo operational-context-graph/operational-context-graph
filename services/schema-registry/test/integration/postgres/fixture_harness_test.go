@@ -30,6 +30,7 @@ type registryFixture struct {
 	previous  *manifest.Release
 	artifacts []artifact.Artifact
 	bindings  []manifest.Binding
+	uris      []manifest.URIEntry
 }
 
 // TestFixtureLoadSuite runs database fixture-fidelity checks using migrated PostgreSQL tables.
@@ -289,6 +290,7 @@ func candidateFixture(t testing.TB) registryFixture {
 
 // fixtureSchema creates a canonical entity schema with synchronized payload integrity and optional named resources.
 func fixtureSchema(artifactType, revision, created string, payload []byte, resources []artifact.Resource) artifact.Artifact {
+	// Bind a canonical entity identity to its immutable URL and exact payload metadata without parsing the supplied bytes.
 	return artifact.Artifact{
 		Kind: artifact.KindSchema, Type: artifactType, Revision: revision, CreatedUnderSchemaVersion: created,
 		SchemaClass:  artifact.SchemaClassEntity,
@@ -301,6 +303,7 @@ func fixtureSchema(artifactType, revision, created string, payload []byte, resou
 
 // fixtureResource creates named resource content with matching digest, size, and bundle location.
 func fixtureResource(name, role, mediaType string, bytes []byte) artifact.Resource {
+	// Keep resource identity separate from byte integrity while deriving its unique offline bundle location.
 	return artifact.Resource{
 		Name:       name,
 		Role:       artifact.ResourceRole(role),
@@ -311,6 +314,7 @@ func fixtureResource(name, role, mediaType string, bytes []byte) artifact.Resour
 
 // fixtureDescriptor supplies exact-byte metadata used consistently by manifest declarations and stored fixture content.
 func fixtureDescriptor(bytes []byte, mediaType, bundlePath string) artifact.Descriptor {
+	// Hash the original bytes and retain their exact size, declared media type, and caller-selected bundle path.
 	sum := sha256.Sum256(bytes)
 	return artifact.Descriptor{
 		MediaType:  mediaType,
@@ -323,6 +327,7 @@ func fixtureDescriptor(bytes []byte, mediaType, bundlePath string) artifact.Desc
 // fixtureRelease supplies validated predecessor identity and digest for constructing a connected fixture chain.
 func fixtureRelease(t *testing.T, fixture registryFixture) manifest.Release {
 	t.Helper()
+	// Build canonical predecessor bytes first, then bind their digest to the release value consumed by later fixtures.
 	parsed, _ := fixtureManifest(t, fixture)
 	return manifest.Release{Manifest: parsed, Digest: fixtureDigest(parsed.Raw)}
 }
@@ -393,6 +398,14 @@ func fixtureManifest(t testing.TB, fixture registryFixture) (manifest.Manifest, 
 	}
 
 	// Sort collections by their format-defined keys before canonicalizing JSON object members.
+	for _, entry := range fixture.uris {
+		// Carry additional exact aliases into the authoritative manifest before collection sorting and canonicalization.
+		value := map[string]any{"uri": entry.URI, "artifactRevision": entry.ArtifactRevision}
+		if entry.Resource != "" {
+			value["resource"] = entry.Resource
+		}
+		uris = append(uris, value)
+	}
 	sort.Slice(entries, func(i, j int) bool {
 		a, b := fmt.Sprint(entries[i]["kind"])+"/"+fmt.Sprint(entries[i]["artifactType"]), fmt.Sprint(entries[j]["kind"])+"/"+fmt.Sprint(entries[j]["artifactType"])
 		return a < b
@@ -444,6 +457,7 @@ func fixtureManifest(t testing.TB, fixture registryFixture) (manifest.Manifest, 
 
 // descriptorMap converts fixture integrity metadata into manifest JSON and merges resource-specific fields when supplied.
 func descriptorMap(descriptor artifact.Descriptor, additions map[string]any) map[string]any {
+	// Allocate shared descriptor fields, then merge optional additions into this private map without modifying their source.
 	result := map[string]any{
 		"mediaType": descriptor.MediaType, "digest": descriptor.Digest, "size": descriptor.Size, "bundlePath": descriptor.BundlePath,
 	}
@@ -453,6 +467,7 @@ func descriptorMap(descriptor artifact.Descriptor, additions map[string]any) map
 
 // fixtureDigest supplies exact-byte release and projection fixture integrity metadata.
 func fixtureDigest(bytes []byte) string {
+	// Compute integrity from original bytes, including empty content, using the Registry's required digest prefix.
 	sum := sha256.Sum256(bytes)
 	return "sha-256:" + hex.EncodeToString(sum[:])
 }
@@ -582,6 +597,18 @@ ON CONFLICT (artifact_revision, name) DO NOTHING`,
 			if err != nil {
 				return manifest.Manifest{}, err
 			}
+		}
+	}
+
+	// Populate additional exact catalog keys after every artifact and resource exists.
+	for _, entry := range fixture.uris {
+		// Omitted resource names become SQL NULL; populated names select an already inserted owned resource.
+		var resource any
+		if entry.Resource != "" {
+			resource = entry.Resource
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_registry.uri_catalog_entries (schema_version, uri, artifact_revision, resource_name) VALUES ($1, $2, $3, $4)`, fixture.version, entry.URI, entry.ArtifactRevision, resource); err != nil {
+			return manifest.Manifest{}, err
 		}
 	}
 
@@ -727,6 +754,7 @@ ON CONFLICT (artifact_revision) DO NOTHING`); err != nil {
 
 // previousVersion returns nullable predecessor version metadata for database insertion.
 func previousVersion(value manifest.Manifest) *string {
+	// Preserve initial-release absence as SQL NULL instead of inventing an empty predecessor version.
 	if value.PreviousRelease == nil {
 		return nil
 	}
@@ -735,6 +763,7 @@ func previousVersion(value manifest.Manifest) *string {
 
 // databaseBytes represents empty content as a nonnil byte slice so required bytea columns do not receive SQL NULL.
 func databaseBytes(value []byte) []byte {
+	// Normalize nil to a present zero-length bytea value while preserving nonempty fixture bytes unchanged.
 	if value == nil {
 		return []byte{}
 	}
@@ -743,6 +772,7 @@ func databaseBytes(value []byte) []byte {
 
 // previousDigest returns nullable predecessor integrity metadata for database insertion.
 func previousDigest(value manifest.Manifest) *string {
+	// Mirror predecessor-version nullability while keeping the exact supplied predecessor digest for later releases.
 	if value.PreviousRelease == nil {
 		return nil
 	}

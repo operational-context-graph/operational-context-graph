@@ -223,17 +223,20 @@ func (s *testSnapshot) Artifact(_ context.Context, revision string) (model.Artif
 
 // ReleaseArtifact reports no selection; release-only fixtures do not support artifact selection routes.
 func (*testSnapshot) ReleaseArtifact(context.Context, string, string, string) (model.Artifact, error) {
+	// Keep unsupported artifact selections absent instead of fabricating data for a release-only test.
 	return model.Artifact{}, postgres.ErrNotFound
 }
 
 // ReleaseArtifacts reports an absent collection outside this release-only fixture's scope.
 // Return no collection because these fixtures exercise release operations, not artifact listing.
 func (*testSnapshot) ReleaseArtifacts(context.Context, string, model.ArtifactFilter, *string, *string, int) ([]model.Artifact, error) {
+	// Fail unsupported artifact collection reads explicitly so release tests cannot depend on invented selections.
 	return nil, postgres.ErrNotFound
 }
 
 // ArtifactHistory reports absent logical history outside the supported release operations.
 func (*testSnapshot) ArtifactHistory(context.Context, string, string, *int64, int64, int) ([]model.ReleaseArtifact, error) {
+	// Model no logical artifact history because this fixture supplies release evidence only.
 	return nil, postgres.ErrNotFound
 }
 
@@ -251,31 +254,37 @@ func (*testSnapshot) Resource(context.Context, string, string) (model.Resource, 
 
 // Dependencies reports absent projected dependencies outside endpoint comparison evidence.
 func (*testSnapshot) Dependencies(context.Context, string) ([]model.Dependency, error) {
+	// Leave projected dependency queries unavailable; comparison tests obtain exact dependencies from supplied artifact evidence.
 	return nil, postgres.ErrNotFound
 }
 
 // ContextBindings reports absent context selections in release-only fixtures.
 func (*testSnapshot) ContextBindings(context.Context, string, string) ([]model.SchemaContextBinding, error) {
+	// Return the ordinary absence sentinel rather than extending this fixture into schema relationship behavior.
 	return nil, postgres.ErrNotFound
 }
 
 // StorageEntries reports absent storage projections in release-only fixtures.
 func (*testSnapshot) StorageEntries(context.Context, string, string) ([]model.StorageEntry, error) {
+	// Keep logical storage queries outside the supported release-only fixture contract.
 	return nil, postgres.ErrNotFound
 }
 
 // URIEntry reports absent URI projections in release-only fixtures.
 func (*testSnapshot) URIEntry(context.Context, string, string) (model.URIEntry, error) {
+	// Reject URI resolution without introducing a second catalog authority into release comparison tests.
 	return model.URIEntry{}, postgres.ErrNotFound
 }
 
 // SourceMapping reports absent logical mapping projections in release-only fixtures.
 func (*testSnapshot) SourceMapping(context.Context, string, string) (model.SourceMappingDetail, error) {
+	// Leave mapping projection lookups absent; release comparison uses manifest and descriptor evidence directly.
 	return model.SourceMappingDetail{}, postgres.ErrNotFound
 }
 
 // SourceMappingByRevision reports absent revision mapping projections in release-only fixtures.
 func (*testSnapshot) SourceMappingByRevision(context.Context, string, string) (model.SourceMappingDetail, error) {
+	// Preserve the same unsupported-operation behavior for revision-addressed mapping projections.
 	return model.SourceMappingDetail{}, postgres.ErrNotFound
 }
 

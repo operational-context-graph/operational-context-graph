@@ -32,6 +32,33 @@ import (
 const mappingBase = "/v1/releases/1.0.0/source-mappings/device-mapping"
 const candidateBase = "/v1/releases/1.0.0/schemas/incoming/source-mappings"
 
+// TestBoundContextOperationalFailures retains retryable causes after release selection.
+func TestBoundContextOperationalFailures(t *testing.T) {
+	// Repeat operational causes for both context metadata and embedded context packages.
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled, errors.New("storage unavailable")} {
+		for _, suffix := range []string{"contexts", "package"} {
+			t.Run(cause.Error()+"/"+suffix, func(t *testing.T) {
+				// Fail only the context revision lookup and make current state newer than the explicitly selected release.
+				fixture := schemaFixture()
+				fixture.revisionErrors = map[string]error{"rev-context": cause}
+				fixture.current.SchemaVersion = "2.0.0"
+				fixture.releases["2.0.0"] = model.Release{SchemaVersion: "2.0.0", ActivationSequence: 2}
+				// Execute the historical read and require retryable classification with both correctly resolved version headers.
+				response := serveArtifactRequest(artifactTestServer(fixture), http.MethodGet, "/v1/releases/1.0.0/schemas/device/"+suffix)
+				require.Equal(t, http.StatusServiceUnavailable, response.Code)
+				assert.Contains(t, response.Body.String(), `"code":"registry-unavailable"`)
+				assert.Equal(t, "2.0.0", response.Header().Get("Schema-Version"))
+				assert.Equal(t, "1.0.0", response.Header().Get("Selected-Schema-Version"))
+				assert.NotEmpty(t, response.Header().Get("Retry-After"))
+				// Failed dependency resolution must not retain an entity tag or publish earlier schema and collection content.
+				assert.Empty(t, response.Header().Get("ETag"))
+				assert.NotContains(t, response.Body.String(), `"schema":`)
+				assert.NotContains(t, response.Body.String(), `"items":`)
+			})
+		}
+	}
+}
+
 // TestSchemaRoutesMetadataContentContextsPackageAndStores verifies selected metadata, exact content, bound contexts,
 // embedded documents, and logical placements agree.
 func TestSchemaRoutesMetadataContentContextsPackageAndStores(t *testing.T) {

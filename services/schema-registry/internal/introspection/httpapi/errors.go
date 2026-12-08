@@ -42,6 +42,7 @@ type errorDefinition struct {
 
 // errorDefinitionFor resolves cataloged codes without incorporating implementation error text.
 func errorDefinitionFor(code ErrorCode) (errorDefinition, bool) {
+	// Select only stable catalog definitions so request-specific failures cannot inject details into public messages.
 	switch code {
 	case InvalidRequest:
 		return errorDefinition{http.StatusBadRequest, "The request is malformed.", false}, true

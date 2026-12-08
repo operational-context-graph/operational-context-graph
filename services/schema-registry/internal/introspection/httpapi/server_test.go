@@ -101,6 +101,7 @@ func TestProbesSupportGetAndHead(t *testing.T) {
 
 // TestServerUsesConfiguredMetadataLimits verifies middleware rejects requests above each configured metadata limit.
 func TestServerUsesConfiguredMetadataLimits(t *testing.T) {
+	// Lower one request-metadata budget per case while leaving the remaining server configuration valid.
 	for _, test := range []struct {
 		name      string
 		configure func(*introspection.ServerConfig)
@@ -125,6 +126,7 @@ func TestServerUsesConfiguredMetadataLimits(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := testConfig()
 			test.configure(&cfg.Server)
+			// Install a successful handler so a bad-request result proves middleware rejects the request before execution.
 			server := New(cfg, &fakeChecker{})
 			server.api.GET("/limits", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 			test.request.URL.Path = "/v1/limits"

@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 	storage "github.com/operational-context-graph/operational-context-graph/services/schema-registry/internal/storage/postgres"
 	v1 "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/api/v1"
 	artifactmodel "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/artifact"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/manifest"
 )
 
 // networkResult retains complete network response evidence after the response body closes.
@@ -56,6 +58,7 @@ func requestNetwork(t *testing.T, client *http.Client, method, target, tag strin
 
 // boundaryServer connects the production router and use cases to a real PostgreSQL read store with bounded admission.
 func boundaryServer(store *storage.Store, checker storage.ReadinessChecker) *httpapi.Server {
+	// Share the production read adapter across both services while retaining finite request, probe, and admission budgets.
 	reader := release.NewPostgresReader(store)
 	return httpapi.NewWithServices(introspection.Config{
 		Server: introspection.ServerConfig{
@@ -89,7 +92,7 @@ func (s *runtimePoolSuite) runtimeHTTPServer(fixtures ...registryFixture) (*sql.
 		require.NoError(t, goose.UpContext(cleanup, database, migrationDirectory()))
 	})
 
-	// Activate fixtures in their supplied order and use the final release as current.
+	// Load complete fixtures, then supply their visibility coordinates and final current pointer without implementing activation transitions.
 	sequences := make(map[string]int64, len(fixtures))
 	for index, fixture := range fixtures {
 		_, loadErr := loadValidatedFixture(t, ctx, database, fixture)
@@ -687,4 +690,182 @@ func (s *readStoreSuite) TestPackagePageRejectsCorruptLaterProgramOverHTTP() {
 	// The unaffected first mapping still works after the failed multi-package read.
 	first := requestNetwork(t, client, http.MethodGet, server.URL+"/v1/releases/8.0.0/source-mappings/candidate-mapping-0/package", "")
 	assert.Equal(t, http.StatusOK, first.status, string(first.body))
+}
+
+// TestImmutableArtifactIdentityDriftOverHTTP rejects changed immutable coordinates across selected, immutable, and canonical routes.
+func (suite *readStoreSuite) TestImmutableArtifactIdentityDriftOverHTTP() {
+	// Exercise a complete candidate fixture through real metadata, byte, and canonical-resource endpoints.
+	store := suite.candidateStore()
+	server := httptest.NewServer(boundaryServer(store, nil).Handler())
+	defer server.Close()
+	paths := []string{
+		"/v1/releases/8.0.0/artifacts/schema/candidate-entity",
+		"/v1/releases/8.0.0/artifacts",
+		"/v1/artifacts/candidate-entity-r1/metadata",
+		"/v1/artifacts/candidate-entity-r1",
+		"/v1/resources/schema/candidate-entity/candidate-entity-r1",
+	}
+	// Establish successful responses before changing only the immutable row's logical type.
+	for _, path := range paths {
+		response := requestNetwork(suite.T(), server.Client(), http.MethodGet, server.URL+path, "")
+		suite.Require().Equal(http.StatusOK, response.status, "%s: %s", path, response.body)
+	}
+	_, err := suite.Database.ExecContext(suite.Context, `UPDATE schema_registry.artifacts SET artifact_type = 'changed-entity' WHERE artifact_revision = 'candidate-entity-r1'`)
+	suite.Require().NoError(err)
+	// GET returns a classified error and HEAD suppresses its body on every affected route.
+	for _, path := range paths {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			response := requestNetwork(suite.T(), server.Client(), method, server.URL+path, "")
+			suite.Equal(http.StatusInternalServerError, response.status, "%s %s: %s", method, path, response.body)
+			if method == http.MethodGet {
+				suite.Contains(string(response.body), "inconsistent-registry-state")
+			}
+		}
+	}
+}
+
+// TestMissingReachabilityIsInconsistentOverHTTP distinguishes corrupt active revisions from hidden inactive or unknown content.
+func (suite *readStoreSuite) TestMissingReachabilityIsInconsistentOverHTTP() {
+	// Add an inactive-only artifact beside the complete activated fixture to keep absence assertions independent of corruption.
+	store := suite.candidateStore()
+	inactive := registryFixture{version: "9.0.0", artifacts: []artifactmodel.Artifact{
+		fixtureSchema("inactive", "inactive-r1", "9.0.0", []byte("true"), nil),
+	}}
+	_, err := loadValidatedFixture(suite.T(), suite.Context, suite.Database, inactive)
+	suite.Require().NoError(err)
+	server := httptest.NewServer(boundaryServer(store, nil).Handler())
+	defer server.Close()
+	paths := []string{
+		"/v1/artifacts/candidate-mapping-0-r1",
+		"/v1/artifacts/candidate-mapping-0-r1/metadata",
+		"/v1/artifacts/candidate-mapping-0-r1/resources/shared.bin",
+		"/v1/resources/source-mapping/candidate-mapping-0/candidate-mapping-0-r1",
+	}
+	// Each affected route must succeed before removing only its required reachability evidence.
+	for _, path := range paths {
+		response := requestNetwork(suite.T(), server.Client(), http.MethodGet, server.URL+path, "")
+		suite.Require().Equal(http.StatusOK, response.status, "%s: %s", path, response.body)
+	}
+	_, err = suite.Database.ExecContext(suite.Context, `DELETE FROM schema_registry.activated_revision_reachability WHERE artifact_revision = 'candidate-mapping-0-r1'`)
+	suite.Require().NoError(err)
+	// Missing evidence for selected active content must produce classified integrity errors, not ordinary absence.
+	for _, path := range paths {
+		response := requestNetwork(suite.T(), server.Client(), http.MethodGet, server.URL+path, "")
+		suite.Equal(http.StatusInternalServerError, response.status, "%s: %s", path, response.body)
+		suite.Contains(string(response.body), "inconsistent-registry-state")
+	}
+	// The same corruption must not reveal otherwise hidden inactive or unknown revisions.
+	for _, path := range []string{
+		"/v1/artifacts/inactive-r1",
+		"/v1/artifacts/inactive-r1/metadata",
+		"/v1/resources/schema/inactive/inactive-r1",
+		"/v1/artifacts/unknown-r1",
+	} {
+		response := requestNetwork(suite.T(), server.Client(), http.MethodGet, server.URL+path, "")
+		suite.Equal(http.StatusNotFound, response.status, "%s: %s", path, response.body)
+	}
+}
+
+// TestSelectedBooleanSchemaRequiresReachabilityOverHTTP rejects missing evidence without returning success bytes or validators.
+func (suite *readStoreSuite) TestSelectedBooleanSchemaRequiresReachabilityOverHTTP() {
+	// A reference-free boolean document cannot rely on dependency or resource lookups to detect missing selected reachability.
+	fixture := registryFixture{version: "1.0.0", artifacts: []artifactmodel.Artifact{
+		fixtureSchema("boolean", "boolean-r1", "1.0.0", []byte("true"), nil),
+	}}
+	_, err := loadValidatedFixture(suite.T(), suite.Context, suite.Database, fixture)
+	suite.Require().NoError(err)
+	suite.Require().NoError(prepopulateReadModelState(suite.Context, suite.Database, "1.0.0", map[string]int64{"1.0.0": 1}))
+	store := suite.newReadStore()
+	server := httptest.NewServer(boundaryServer(store, nil).Handler())
+	defer server.Close()
+	// Prove the fixture serves exact boolean content and a validator before removing any evidence.
+	path := server.URL + "/v1/releases/1.0.0/schemas/boolean/content"
+	response := requestNetwork(suite.T(), server.Client(), http.MethodGet, path, "")
+	suite.Require().Equal(http.StatusOK, response.status, string(response.body))
+	suite.Equal("true", string(response.body))
+	suite.NotEmpty(response.header.Get("ETag"))
+	_, err = suite.Database.ExecContext(suite.Context, `DELETE FROM schema_registry.activated_revision_reachability WHERE artifact_revision = 'boolean-r1'`)
+	suite.Require().NoError(err)
+	// Failed GET and HEAD requests must never retain success validators or return the valid payload as a partial success.
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		failedResponse := requestNetwork(suite.T(), server.Client(), method, path, "")
+		suite.Equal(http.StatusInternalServerError, failedResponse.status, string(failedResponse.body))
+		suite.Empty(failedResponse.header.Get("ETag"))
+		if method == http.MethodGet {
+			suite.Contains(string(failedResponse.body), "inconsistent-registry-state")
+			suite.NotEqual("true", string(failedResponse.body))
+		}
+	}
+}
+
+// TestHistoryDetectsDeletedSelectionsOverHTTP rejects missing history membership on initial and captured continuation pages.
+func (suite *readStoreSuite) TestHistoryDetectsDeletedSelectionsOverHTTP() {
+	// Populate three complete historical snapshots that reuse a logical schema identity.
+	for _, fixture := range fixtureCatalog(suite.T())[:3] {
+		_, err := loadValidatedFixture(suite.T(), suite.Context, suite.Database, fixture)
+		suite.Require().NoError(err)
+	}
+	suite.Require().NoError(prepopulateReadModelState(suite.Context, suite.Database, "2.0.0", map[string]int64{
+		"1.0.0": 1, "1.1.0": 2, "2.0.0": 3,
+	}))
+	store := suite.newReadStore()
+	server := httptest.NewServer(boundaryServer(store, nil).Handler())
+	defer server.Close()
+	// Capture a genuine continuation and verify both page positions before changing normalized membership.
+	path := "/v1/artifact-kinds/schema/device/history?limit=1"
+	response := requestNetwork(suite.T(), server.Client(), http.MethodGet, server.URL+path, "")
+	suite.Require().Equal(http.StatusOK, response.status, string(response.body))
+	var page v1.Page[json.RawMessage]
+	suite.Require().NoError(json.Unmarshal(response.body, &page))
+	suite.Require().NotNil(page.NextCursor)
+	continuation := path + "&cursor=" + url.QueryEscape(*page.NextCursor)
+	baseline := requestNetwork(suite.T(), server.Client(), http.MethodGet, server.URL+continuation, "")
+	suite.Require().Equal(http.StatusOK, baseline.status, string(baseline.body))
+	// Keep authoritative manifests intact while progressively deleting old, later, and finally all normalized selections.
+	_, err := suite.Database.ExecContext(suite.Context, `DELETE FROM schema_registry.release_artifacts WHERE schema_version = '1.0.0' AND artifact_type = 'device'`)
+	suite.Require().NoError(err)
+	for _, statement := range []string{
+		`DELETE FROM schema_registry.release_artifacts WHERE schema_version = '1.1.0' AND artifact_type = 'device'`,
+		`DELETE FROM schema_registry.release_artifacts WHERE artifact_type = 'device'`,
+	} {
+		// Both initial and already issued continuation requests must return classified errors after each deletion.
+		for _, target := range []string{path, continuation} {
+			failedResponse := requestNetwork(suite.T(), server.Client(), http.MethodGet, server.URL+target, "")
+			suite.Equal(http.StatusInternalServerError, failedResponse.status, string(failedResponse.body))
+			suite.Contains(string(failedResponse.body), "inconsistent-registry-state")
+		}
+		_, err = suite.Database.ExecContext(suite.Context, statement)
+		suite.Require().NoError(err)
+	}
+	// No normalized selections remain, but the authoritative history must still prevent a not-found or empty success response.
+	response = requestNetwork(suite.T(), server.Client(), http.MethodGet, server.URL+path, "")
+	suite.Equal(http.StatusInternalServerError, response.status, string(response.body))
+}
+
+// TestMaximumURIExactLookupOverHTTP preserves the accepted URI boundary and a server-owned immutable redirect destination.
+func (suite *readStoreSuite) TestMaximumURIExactLookupOverHTTP() {
+	// Use an incompressible exact-boundary URI in a complete validated release rather than bypassing format acceptance.
+	bytes := make([]byte, 8192)
+	_, err := rand.Read(bytes)
+	suite.Require().NoError(err)
+	uri := "https://example.test/" + base64.RawURLEncoding.EncodeToString(bytes)
+	uri = uri[:8192]
+	fixture := registryFixture{version: "1.0.0", artifacts: []artifactmodel.Artifact{
+		fixtureSchema("device", "device-r1", "1.0.0", []byte("true"), nil),
+	}, uris: []manifest.URIEntry{{URI: uri, ArtifactRevision: "device-r1"}}}
+	parsed, validation := fixtureManifest(suite.T(), fixture)
+	_, err = manifest.Validate(parsed.Raw, validation)
+	suite.Require().NoError(err)
+	_, err = loadValidatedFixture(suite.T(), suite.Context, suite.Database, fixture)
+	suite.Require().NoError(err)
+	suite.Require().NoError(prepopulateReadModelState(suite.Context, suite.Database, "1.0.0", map[string]int64{"1.0.0": 1}))
+	store := suite.newReadStore()
+	// Disable automatic redirect following so the assertion inspects the exact server-owned destination.
+	server := httptest.NewServer(boundaryServer(store, nil).Handler())
+	defer server.Close()
+	client := server.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	response := requestNetwork(suite.T(), client, http.MethodGet, server.URL+"/v1/releases/1.0.0/resolve?uri="+url.QueryEscape(uri), "")
+	suite.Equal(http.StatusTemporaryRedirect, response.status, string(response.body))
+	suite.Equal("/v1/artifacts/device-r1", response.header.Get("Location"))
 }

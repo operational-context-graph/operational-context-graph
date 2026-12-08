@@ -40,6 +40,7 @@ type readQueryTracer struct{}
 
 // TraceQueryStart records statements for the assigned request without changing execution or query arguments.
 func (readQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	// Record only request-tagged statements and lock the shared trace while concurrent callbacks append evidence.
 	if trace, ok := ctx.Value(readTraceKey{}).(*requestReadTrace); ok {
 		trace.mu.Lock()
 		trace.queries = append(trace.queries, strings.TrimSpace(data.SQL))
@@ -49,7 +50,9 @@ func (readQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 }
 
 // TraceQueryEnd completes driver tracing without introducing state changes or additional queries.
-func (readQueryTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (readQueryTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+	// Keep completion observational: query-start records already provide the statement evidence required by these tests.
+}
 
 // observedReadBoundary holds requests after PostgreSQL establishes their read
 // snapshots. No fixture or release state changes while the requests run.

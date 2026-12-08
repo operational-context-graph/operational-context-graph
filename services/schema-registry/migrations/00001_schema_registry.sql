@@ -60,12 +60,14 @@ CREATE TABLE schema_registry.artifacts (
     created_under_schema_version text COLLATE "C" NOT NULL,
     schema_class text COLLATE "C",
     target_schema_version text COLLATE "C",
-    canonical_uri text COLLATE "C" NOT NULL UNIQUE,
+    canonical_uri text COLLATE "C" NOT NULL,
     payload_media_type text COLLATE "C" NOT NULL,
     payload_digest text COLLATE "C" NOT NULL,
     payload_size bigint NOT NULL,
     payload_bytes bytea NOT NULL,
     extensions jsonb,
+    -- Hash indexes store bounded keys and recheck exact text equality, including hash collisions.
+    EXCLUDE USING hash (canonical_uri WITH =),
     CHECK (artifact_revision <> '.' AND artifact_revision <> '..' AND artifact_revision ~ '^[A-Za-z0-9._~-]{1,255}$'),
     CHECK (kind IN ('schema', 'context', 'source-mapping')),
     CHECK (artifact_type ~ '^[a-z0-9]+(-[a-z0-9]+)*$' AND octet_length(artifact_type) <= 255),
@@ -149,13 +151,17 @@ CREATE TABLE schema_registry.uri_catalog_entries (
     uri text COLLATE "C" NOT NULL,
     artifact_revision text COLLATE "C" NOT NULL,
     resource_name text COLLATE "C",
-    PRIMARY KEY (schema_version, uri),
+    -- Published versions cannot contain ':', so this compound exact key is unambiguous.
+    -- Hash exclusion rechecks the full key and allows distinct URIs with colliding hashes.
+    EXCLUDE USING hash ((schema_version || ':' || uri) WITH =),
     CHECK (octet_length(uri) <= 8192 AND uri ~ '^[A-Za-z][A-Za-z0-9+.-]*:'),
     FOREIGN KEY (schema_version) REFERENCES schema_registry.releases(schema_version) ON DELETE RESTRICT,
     FOREIGN KEY (artifact_revision) REFERENCES schema_registry.artifacts(artifact_revision) ON DELETE RESTRICT,
     FOREIGN KEY (artifact_revision, resource_name) REFERENCES schema_registry.artifact_resources(artifact_revision, name)
         DEFERRABLE INITIALLY DEFERRED
 );
+
+CREATE INDEX uri_catalog_entries_release_index ON schema_registry.uri_catalog_entries (schema_version);
 
 CREATE TABLE schema_registry.storage_catalog_entries (
     schema_version text COLLATE "C" NOT NULL,

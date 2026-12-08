@@ -179,6 +179,7 @@ func (s *runtimePoolSuite) TestOpenReadyStoreAndClose() {
 // assertRuntimeTransport verifies the actual server-observed transport rather than inferring it from URL configuration.
 func (s *runtimePoolSuite) assertRuntimeTransport(ctx context.Context, applicationName string, encrypted bool) {
 	s.T().Helper()
+	// Identify only this test's live connections and compare the server-observed transport with the caller's requested mode.
 	var connections int
 	var transportMatches, allTLS12 bool
 	err := s.admin.QueryRow(ctx, `
@@ -189,6 +190,7 @@ func (s *runtimePoolSuite) assertRuntimeTransport(ctx context.Context, applicati
 	s.Positive(connections)
 	s.True(transportMatches)
 	if encrypted {
+		// The fixture server permits only TLS 1.2; this assertion does not impose a service transport-security policy.
 		s.True(allTLS12)
 	}
 }

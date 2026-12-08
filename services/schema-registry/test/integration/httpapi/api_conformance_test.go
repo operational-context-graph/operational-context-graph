@@ -101,16 +101,21 @@ type poolChecker struct{ pool *pgxpool.Pool }
 
 // Ready checks that a real pooled connection can execute a query under the supplied probe deadline.
 func (c *poolChecker) Ready(ctx context.Context) error {
+	// Borrow through the real pool under the probe context and propagate query failure without requiring release state.
 	_, err := c.pool.Exec(ctx, "SELECT 1")
 	return err
 }
 
 // Close releases the integration server's database pool.
-func (c *poolChecker) Close() { c.pool.Close() }
+func (c *poolChecker) Close() {
+	// Release the shared integration pool after the server finishes or the test explicitly simulates shutdown.
+	c.pool.Close()
+}
 
 // getAPIResponse requires a successful network exchange and leaves the response body to the caller for assertions and cleanup.
 func getAPIResponse(t *testing.T, client *http.Client, url string) *http.Response {
 	t.Helper()
+	// Require transport success but leave status, headers, body assertions, and body closure to the calling test phase.
 	response, err := client.Get(url)
 	require.NoError(t, err)
 	return response
@@ -118,6 +123,7 @@ func getAPIResponse(t *testing.T, client *http.Client, url string) *http.Respons
 
 // apiConfig supplies one API slot and short server and probe deadlines for network-to-database integration tests.
 func apiConfig() introspection.Config {
+	// Supply finite listener limits and one admitted API slot without introducing deployment-specific configuration.
 	return introspection.Config{
 		Server: introspection.ServerConfig{
 			Host: "127.0.0.1", Port: 8081, ReadHeaderTimeout: time.Second,

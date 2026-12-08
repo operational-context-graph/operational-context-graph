@@ -21,10 +21,10 @@ const testVersion = "1.2.3"
 
 // testBytes supplies exact content integrity metadata for shared representation fixtures.
 func testBytes(content []byte, mediaType string) model.ByteDescriptor {
-	// Provide byte-backed builder metadata; these unit fixtures do not enforce the production digest spelling contract.
+	// Provide byte-backed builder metadata using the production digest spelling.
 	return model.ByteDescriptor{
 		MediaType: mediaType,
-		Digest:    fmt.Sprintf("sha256:%x", sha256.Sum256(content)),
+		Digest:    fmt.Sprintf("sha-256:%x", sha256.Sum256(content)),
 		Size:      int64(len(content)),
 		Bytes:     content,
 	}
@@ -43,7 +43,7 @@ func testPackage(program []byte) model.SourceMappingPackage {
 	target := model.Descriptor{Artifact: model.Artifact{
 		Revision: "rev-target", Kind: "schema", Type: "device", CreatedUnderSchemaVersion: "1.1.0",
 		SchemaClass: &targetClass, CanonicalURI: "https://example.test/device",
-		Payload:    testBytes([]byte(` { "type": "object", "title": "device <&> 世界", "minimum": 9007199254740993 } `), "application/schema+json"),
+		Payload:    testBytes([]byte(` { "type": "object", "title": "device <&> 世界", "minimum": 9007199254740991 } `), "application/schema+json"),
 		Extensions: []byte(`{"publisher":{"name":"target","enabled":true}}`),
 	}}
 
@@ -65,7 +65,7 @@ func testPackage(program []byte) model.SourceMappingPackage {
 		Name:             "ancillary.bin",
 		Role:             "attachment",
 		MediaType:        "application/octet-stream",
-		Digest:           "sha256:metadata-only",
+		Digest:           testBytes(nil, "application/octet-stream").Digest,
 		Size:             16 << 20,
 	}
 	mapping := model.Descriptor{
@@ -77,7 +77,7 @@ func testPackage(program []byte) model.SourceMappingPackage {
 			TargetSchemaVersion:       &targetVersion,
 			CanonicalURI:              "https://example.test/device-mapping",
 			Payload:                   testBytes([]byte(`{"formatVersion":1}`), "application/json"),
-			Extensions:                []byte(`{"publisher":"mapping <&> 世界","number":9007199254740993}`),
+			Extensions:                []byte(`{"publisher":"mapping <&> 世界","number":9007199254740991}`),
 		},
 		Resources: []model.Resource{condition, transformation, ancillary},
 		Dependencies: []model.Dependency{
@@ -195,7 +195,7 @@ func TestBuildDescriptor(t *testing.T) {
 							Name:      "ancillary.bin",
 							Role:      "attachment",
 							MediaType: "application/octet-stream",
-							Digest:    "sha256:metadata-only",
+							Digest:    value.Resources[2].Digest,
 							Size:      16 << 20,
 							Href:      "/v1/artifacts/rev-mapping/resources/ancillary.bin",
 						},
@@ -214,7 +214,7 @@ func TestBuildDescriptor(t *testing.T) {
 							Href:             "/v1/artifacts/rev-target/metadata",
 						},
 					},
-					Extensions: json.RawMessage(`{"publisher":"mapping <&> 世界","number":9007199254740993}`),
+					Extensions: json.RawMessage(`{"publisher":"mapping <&> 世界","number":9007199254740991}`),
 					Links: v1.Links{
 						"self": "/v1/artifacts/rev-mapping/metadata", "content": "/v1/artifacts/rev-mapping",
 						"history": "/v1/artifact-kinds/" + kind + "/device-mapping/history",
@@ -345,7 +345,7 @@ func TestBuildMappingAndPackagePreserveCompleteContract(t *testing.T) {
 		decoded, err := base64.StdEncoding.DecodeString(got.Content)
 		require.NoError(t, err)
 		require.Equal(t, expected.Bytes, decoded)
-		require.Equal(t, expected.Digest, fmt.Sprintf("sha256:%x", sha256.Sum256(decoded)))
+		require.Equal(t, expected.Digest, fmt.Sprintf("sha-256:%x", sha256.Sum256(decoded)))
 	}
 	require.Len(t, body.Schemas, 2)
 	for index, schema := range value.Schemas {
@@ -407,7 +407,8 @@ func TestMappingPackageContent(t *testing.T) {
 		{"false", " false \n"},
 		{"empty-object", " { } \n"},
 		{"escaped-unicode-object", " {\n\t\"title\": \"<&> 世界 \u2028 \u2029 \\u2028\", \"nested\": [true, false, null] } "},
-		{"exact-numbers", ` { "large": 9007199254740993, "decimal": 1.2300000000000000000000001, "exponent": 1e+400, "negativeZero": -0 } `},
+		// Accepted numeric boundaries retain their original spelling rather than round-tripping through binary floating-point values.
+		{"exact-numbers", ` { "maximum": 9007199254740991, "decimal": 1.2300000000000000000000001, "exponent": 1e-100, "negativeZero": -0 } `},
 	}
 	for _, length := range []int{0, 1, 2, 3, 4, 1 << 20} {
 		for _, document := range documents {
@@ -430,6 +431,26 @@ func TestMappingPackageContent(t *testing.T) {
 				require.Equal(t, before, testJSON(t, value))
 			})
 		}
+	}
+}
+
+// TestMappingPackageRejectsNonIJSONDocuments checks builder defenses without rounding or silently repairing stored content.
+func TestMappingPackageRejectsNonIJSONDocuments(t *testing.T) {
+	// Reuse strict JSON defects while leaving schema-semantic validation to the snapshot service's format checks.
+	for name, raw := range invalidDocuments() {
+		if name == "schema type" {
+			// The snapshot service validates schema semantics; builders receive offline-validated formats.
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			// Inject the document into a complete byte-backed package so the builder reaches its defensive parsing phase.
+			value := testPackage(nil)
+			value.Schemas[1].Artifact.Payload = testBytes([]byte(raw), "application/schema+json")
+			// A failed build returns the representation sentinel and a zero value, never a partial metadata skeleton.
+			body, err := BuildMappingPackage(value, testVersion)
+			require.ErrorIs(t, err, ErrInvalid)
+			require.Equal(t, v1.SourceMappingPackage{}, body)
+		})
 	}
 }
 

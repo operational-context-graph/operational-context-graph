@@ -11,6 +11,7 @@ import (
 	artifactmodel "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/artifact"
 	manifestmodel "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/manifest"
 	sourcemappingmodel "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/source-mapping"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/strictjson"
 )
 
 // ErrInvalid identifies content that cannot produce the shared JSON representation.
@@ -197,7 +198,7 @@ func mappingPackageMetadata(value model.SourceMappingPackage, version string) (v
 }
 
 // BuildMappingPackage embeds schema documents and encodes exact program bytes as Base64 strings.
-// Callers MUST validate release consistency and byte integrity before calling this function.
+// Callers MUST validate release consistency, offline payload formats, and byte integrity before calling this function.
 func BuildMappingPackage(value model.SourceMappingPackage, version string) (v1.SourceMappingPackage, error) {
 	// Construct the complete metadata skeleton before embedding any mutable document bytes.
 	body, err := mappingPackageMetadata(value, version)
@@ -206,16 +207,22 @@ func BuildMappingPackage(value model.SourceMappingPackage, version string) (v1.S
 	}
 
 	// Reject invalid extension JSON and schema documents rather than returning a partially assembled package.
-	if len(body.Mapping.Extensions) > 0 && !json.Valid(body.Mapping.Extensions) {
-		return v1.SourceMappingPackage{}, fmt.Errorf("%w: invalid mapping extensions JSON", ErrInvalid)
+	if len(body.Mapping.Extensions) > 0 {
+		if _, err := strictjson.Object(body.Mapping.Extensions); err != nil {
+			return v1.SourceMappingPackage{}, fmt.Errorf("%w: invalid mapping extensions JSON", ErrInvalid)
+		}
 	}
 	for index, schema := range value.Schemas {
-		if !json.Valid(schema.Artifact.Payload.Bytes) {
+		// Recheck strict syntax and extension shape before copying any embedded document into the response model.
+		if _, err := strictjson.Parse(schema.Artifact.Payload.Bytes); err != nil {
 			return v1.SourceMappingPackage{}, fmt.Errorf("%w: invalid schema JSON", ErrInvalid)
 		}
-		if len(schema.Artifact.Extensions) > 0 && !json.Valid(schema.Artifact.Extensions) {
-			return v1.SourceMappingPackage{}, fmt.Errorf("%w: invalid schema extensions JSON", ErrInvalid)
+		if len(schema.Artifact.Extensions) > 0 {
+			if _, err := strictjson.Object(schema.Artifact.Extensions); err != nil {
+				return v1.SourceMappingPackage{}, fmt.Errorf("%w: invalid schema extensions JSON", ErrInvalid)
+			}
 		}
+		// Keep an owned copy of the validated exact bytes; serialization must not modify the caller's document.
 		body.Schemas[index].Document = append(json.RawMessage(nil), schema.Artifact.Payload.Bytes...)
 	}
 

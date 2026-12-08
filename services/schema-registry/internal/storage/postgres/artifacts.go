@@ -16,15 +16,20 @@ import (
 
 // Artifact returns an activated-reachable immutable artifact revision.
 func (s *Snapshot) Artifact(ctx context.Context, revision string) (model.Artifact, error) {
-	// Restrict immutable lookup to revisions made visible by activated-release reachability evidence.
+	// Retain activated selections when reachability evidence is missing, so verification can classify the corruption.
 	const query = `
 SELECT a.artifact_revision, a.kind, a.artifact_type, a.created_under_schema_version,
        a.schema_class, a.target_schema_version, a.canonical_uri, a.payload_media_type,
        a.payload_digest, a.payload_size, a.payload_bytes, a.extensions
 FROM schema_registry.artifacts AS a
-JOIN schema_registry.activated_revision_reachability AS r
-  ON r.artifact_revision = a.artifact_revision
-WHERE a.artifact_revision = $1`
+LEFT JOIN schema_registry.activated_revision_reachability AS r
+   ON r.artifact_revision = a.artifact_revision
+WHERE a.artifact_revision = $1
+  AND (r.artifact_revision IS NOT NULL OR EXISTS (
+    SELECT 1 FROM schema_registry.release_artifacts AS selection
+    JOIN schema_registry.releases AS release ON release.schema_version = selection.schema_version
+    WHERE selection.artifact_revision = a.artifact_revision AND release.activated_sequence IS NOT NULL
+  ))`
 	retrievedArtifact, err := scanArtifact(s.tx.QueryRow(ctx, query, revision))
 	if err != nil {
 		return model.Artifact{}, err
@@ -32,6 +37,10 @@ WHERE a.artifact_revision = $1`
 
 	// Verify immutable metadata against every activated release selecting this revision, including historical releases.
 	if err := s.verifyRevisionProjection(ctx, revision, model.ProjectionArtifact); err != nil {
+		return model.Artifact{}, err
+	}
+	// Required reachability must agree with activated selections before immutable content becomes visible.
+	if err := requireReachableArtifact(ctx, s.tx, revision); err != nil {
 		return model.Artifact{}, err
 	}
 
@@ -162,16 +171,9 @@ LIMIT $5`
 		return nil, fmt.Errorf("iterate artifact history: %w", err)
 	}
 
-	// Verify each represented release once so missing, extra, or altered selection evidence invalidates the response.
-	verified := make(map[string]struct{}, len(history))
-	for _, selection := range history {
-		if _, ok := verified[selection.SchemaVersion]; ok {
-			continue
-		}
-		if err := s.VerifyProjection(ctx, selection.SchemaVersion, model.ProjectionArtifact); err != nil {
-			return nil, err
-		}
-		verified[selection.SchemaVersion] = struct{}{}
+	// Deleted selections cannot identify their releases. Check authoritative membership across the captured history, including continuations.
+	if err := s.verifyHistoryMembership(ctx, kind, artifactType, maxSequence); err != nil {
+		return nil, err
 	}
 	return history, nil
 }
@@ -257,6 +259,10 @@ ORDER BY resource.role COLLATE "C", resource.name COLLATE "C"`
 func (s *Snapshot) Resource(ctx context.Context, revision, name string) (model.Resource, error) {
 	// Verify resource evidence in every activated release selecting this revision before loading named content.
 	if err := s.verifyRevisionProjection(ctx, revision, model.ProjectionResource); err != nil {
+		return model.Resource{}, err
+	}
+	// Reject missing visibility evidence before querying or exposing any named resource bytes.
+	if err := requireReachableArtifact(ctx, s.tx, revision); err != nil {
 		return model.Resource{}, err
 	}
 
@@ -375,7 +381,9 @@ func (s *Snapshot) URIEntry(ctx context.Context, schemaVersion, uri string) (mod
 SELECT entry.schema_version, entry.uri, entry.artifact_revision, entry.resource_name
 FROM schema_registry.uri_catalog_entries AS entry
 JOIN schema_registry.releases AS rel ON rel.schema_version = entry.schema_version
-WHERE entry.schema_version = $1 AND entry.uri = $2 AND rel.activated_sequence IS NOT NULL`
+WHERE (entry.schema_version || ':' || entry.uri) = ($1 || ':' || $2)
+  AND entry.schema_version = $1 AND entry.uri = $2 AND rel.activated_sequence IS NOT NULL`
+	// The indexed compound key narrows lookup; separate predicates still recheck both exact request coordinates.
 	var entry model.URIEntry
 	err := s.tx.QueryRow(ctx, query, schemaVersion, uri).Scan(
 		&entry.SchemaVersion, &entry.URI, &entry.ArtifactRevision, &entry.ResourceName,
@@ -512,7 +520,7 @@ WHERE schema_version = $1 AND mapping_revision = $2 ORDER BY ordinal
 	return detail, nil
 }
 
-// requireReachableArtifact returns ErrNotFound unless an activated release makes the revision visible.
+// requireReachableArtifact distinguishes invisible revisions from missing required reachability evidence.
 func requireReachableArtifact(ctx context.Context, tx pgx.Tx, revision string) error {
 	// Ask visibility evidence directly so an empty child collection does not conceal an inaccessible owning artifact.
 	var reachable bool
@@ -521,8 +529,21 @@ func requireReachableArtifact(ctx context.Context, tx pgx.Tx, revision string) e
 	if err != nil {
 		return fmt.Errorf("check artifact reachability: %w", err)
 	}
-	// Treat staged or unknown revisions as absent rather than exposing their existence to readers.
+	// Reachability is required for every activated selection. Its absence must not conceal a visible revision as not found.
 	if !reachable {
+		// Consult activated selections only when reachability is absent, separating corruption from genuinely hidden content.
+		var selected bool
+		const selectionQuery = `SELECT EXISTS (
+SELECT 1 FROM schema_registry.release_artifacts AS selection
+JOIN schema_registry.releases AS release ON release.schema_version = selection.schema_version
+WHERE selection.artifact_revision = $1 AND release.activated_sequence IS NOT NULL)`
+		if err := tx.QueryRow(ctx, selectionQuery, revision).Scan(&selected); err != nil {
+			return fmt.Errorf("check activated artifact selections: %w", err)
+		}
+		if selected {
+			return ErrInconsistentState
+		}
+		// Unknown and inactive-only revisions remain indistinguishable to the caller.
 		return ErrNotFound
 	}
 	return nil

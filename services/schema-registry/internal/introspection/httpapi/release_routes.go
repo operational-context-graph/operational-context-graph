@@ -148,12 +148,14 @@ func (s *Server) listReleases(c *gin.Context) {
 		SchemaVersion: page.Snapshot.SchemaVersion,
 		Items:         items,
 		NextCursor:    next,
-		Links:         v1.Links{v1.LinkTypeSelf: "/v1/releases"},
+		// Preserve the original history cursor and effective page size when clients follow the collection self-link.
+		Links: v1.Links{v1.LinkTypeSelf: collectionSelfLink("/v1/releases", values, limit)},
 	})
 }
 
 // decodePageSnapshot restores both mutable collection coordinates; services validate their activated visibility.
 func decodePageSnapshot(value string) (*release.PageSnapshot, error) {
+	// Split version from the captured numeric ceiling, then reject malformed coordinates before storage visibility checks.
 	sequence, version, ok := strings.Cut(value, ":")
 	ceiling, err := strconv.ParseInt(sequence, 10, 64)
 	if !ok || err != nil || ceiling <= 0 || !artifactmodel.ValidVersion(version) {
@@ -164,6 +166,7 @@ func decodePageSnapshot(value string) (*release.PageSnapshot, error) {
 
 // encodePageSnapshot carries the captured version alongside its activation ceiling in the opaque cursor.
 func encodePageSnapshot(value release.PageSnapshot) string {
+	// Preserve both immutable snapshot coordinates in a deterministic spelling without adding timestamps or signatures.
 	return strconv.FormatInt(value.Sequence, 10) + ":" + value.SchemaVersion
 }
 

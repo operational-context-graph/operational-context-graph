@@ -192,3 +192,43 @@ func TestMappingTransformationFailuresAfterVerifiedProjection(t *testing.T) {
 		})
 	}
 }
+
+// TestReachabilityClassifiesMissingEvidence preserves inactive hiding without concealing activated projection corruption.
+func TestReachabilityClassifiesMissingEvidence(t *testing.T) {
+	// Keep cases independent while covering visible, hidden, inconsistent, and operational-failure outcomes.
+	t.Parallel()
+	cause := errors.New("selection lookup failed")
+	for _, test := range []struct {
+		name      string
+		reachable bool
+		selected  bool
+		cause     error
+		want      error
+	}{
+		// Existing reachability succeeds without querying activated selections.
+		{name: "reachable", reachable: true},
+		// No reachability and no activated selection preserve ordinary not-found behavior.
+		{name: "inactive or unknown", want: ErrNotFound},
+		// An activated selection requires reachability and therefore turns missing evidence into corruption.
+		{name: "missing required evidence", selected: true, want: ErrInconsistentState},
+		// Database failures retain their original cause instead of becoming absence or corruption.
+		{name: "selection failure", cause: cause, want: cause},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Arrange the reachability lookup and only the fallback selection query required by this case.
+			tx := new(queryTestTx)
+			tx.Test(t)
+			tx.On("QueryRow", mock.Anything, sqlContains("SELECT EXISTS (SELECT 1 FROM schema_registry.activated_revision_reachability"), []any{"revision"}).Return(valueRow(test.reachable)).Once()
+			if !test.reachable {
+				row := valueRow(test.selected)
+				if test.cause != nil {
+					row = failingRow(test.cause)
+				}
+				tx.On("QueryRow", mock.Anything, sqlContains("SELECT 1 FROM schema_registry.release_artifacts AS selection"), []any{"revision"}).Return(row).Once()
+			}
+			// Execute the production classifier and prove it consumes exactly the expected database operations.
+			require.ErrorIs(t, requireReachableArtifact(t.Context(), tx, "revision"), test.want)
+			tx.AssertExpectations(t)
+		})
+	}
+}

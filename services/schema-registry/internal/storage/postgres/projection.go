@@ -107,6 +107,69 @@ WHERE selection.artifact_revision = $1 AND release.activated_sequence IS NOT NUL
 	return nil
 }
 
+// verifyHistoryMembership compares logical selections with manifests independently of rows that might have been deleted.
+func (s *Snapshot) verifyHistoryMembership(ctx context.Context, kind, artifactType string, maxSequence int64) error {
+	// Read authoritative manifests through the captured ceiling, even when their normalized selections have disappeared.
+	const query = `
+SELECT release.schema_version, release.manifest_bytes, (
+  SELECT selection.artifact_revision FROM schema_registry.release_artifacts AS selection
+  WHERE selection.schema_version = release.schema_version AND selection.kind = $1 AND selection.artifact_type = $2
+)
+FROM schema_registry.releases AS release
+WHERE release.activated_sequence IS NOT NULL AND release.activated_sequence <= $3
+ORDER BY release.activated_sequence DESC`
+	rows, err := s.tx.Query(ctx, query, kind, artifactType, maxSequence)
+	if err != nil {
+		return fmt.Errorf("read authoritative artifact history: %w", err)
+	}
+	defer rows.Close()
+	// Collect matching release versions while comparing each manifest's logical membership with the optional stored row.
+	versions := make([]string, 0)
+	for rows.Next() {
+		var version string
+		var raw []byte
+		var selected *string
+		if err := rows.Scan(&version, &raw, &selected); err != nil {
+			return fmt.Errorf("scan authoritative artifact history: %w", err)
+		}
+		// Parse exact canonical content before deriving the revision expected for this logical identity.
+		parsed, err := manifest.Parse(raw)
+		if err != nil {
+			return ErrInconsistentState
+		}
+		var expected string
+		for _, item := range parsed.Artifacts {
+			if string(item.Kind) == kind && item.Type == artifactType {
+				expected = item.Revision
+				break
+			}
+		}
+		// Reject missing, extra, or changed memberships without mistaking legitimate absence for corruption.
+		if selected == nil {
+			if expected != "" {
+				return ErrInconsistentState
+			}
+			continue
+		}
+		if expected != *selected {
+			return ErrInconsistentState
+		}
+		versions = append(versions, version)
+	}
+	// Discard the accumulated result if iteration fails, then close the cursor before issuing verification queries.
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate authoritative artifact history: %w", err)
+	}
+	rows.Close()
+	for _, version := range versions {
+		// Verify the complete artifact family so other projection drift cannot hide behind a correct requested membership.
+		if err := s.VerifyProjection(ctx, version, model.ProjectionArtifact); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // sourceMappingProjectionRows derives sorted mapping rows from digest-verified descriptor payloads selected by a manifest.
 func sourceMappingProjectionRows(ctx context.Context, tx pgx.Tx, value manifest.Manifest) ([]string, error) {
 	// Ignore nonmapping selections and derive rows only from descriptors explicitly selected by the authoritative manifest.
@@ -267,8 +330,9 @@ func manifestProjectionRows(value manifest.Manifest, bytes []byte, family model.
 		return []string{projectionRow(value.SchemaVersion, manifestDigest(bytes), previousVersion, previousDigest, value.Source.Repository, value.Source.Commit)}, nil
 	case model.ProjectionArtifact:
 		// Compare selected identity, classification, payload metadata, and normalized extension values together.
+		// The final three fields independently bind immutable kind, logical type, and required reachable revision.
 		for _, item := range value.Artifacts {
-			rows = append(rows, projectionRow(string(item.Kind), item.Type, item.Revision, item.CreatedUnderSchemaVersion, string(item.SchemaClass), item.TargetSchema, item.CanonicalURI, item.Payload.MediaType, item.Payload.Digest, strconv.FormatInt(item.Payload.Size, 10), canonicalJSON(item.Extensions)))
+			rows = append(rows, projectionRow(string(item.Kind), item.Type, item.Revision, item.CreatedUnderSchemaVersion, string(item.SchemaClass), item.TargetSchema, item.CanonicalURI, item.Payload.MediaType, item.Payload.Digest, strconv.FormatInt(item.Payload.Size, 10), canonicalJSON(item.Extensions), string(item.Kind), item.Type, item.Revision))
 		}
 	case model.ProjectionResource:
 		// Retain owning revision coordinates so resources cannot migrate between otherwise similar artifact selections.
@@ -409,7 +473,7 @@ func projectionRows(ctx context.Context, tx pgx.Tx, schemaVersion string, family
 		if family == model.ProjectionArtifact {
 			// Artifact rows reserve the eleventh field for extension JSON that needs database-independent canonicalization.
 			fields := strings.Split(value, ":")
-			if len(fields) != 11 {
+			if len(fields) != 14 {
 				return nil, ErrInconsistentState
 			}
 			if fields[10] != "" {
@@ -455,7 +519,8 @@ func projectionQuery(family model.ProjectionFamily) (string, error) {
 	case model.ProjectionRelease:
 		return `SELECT array_to_string(ARRAY[encode(convert_to(schema_version, 'UTF8'), 'hex'),encode(convert_to(manifest_digest, 'UTF8'), 'hex'),encode(convert_to(coalesce(previous_schema_version, ''), 'UTF8'), 'hex'),encode(convert_to(coalesce(previous_manifest_digest, ''), 'UTF8'), 'hex'),encode(convert_to(source_repository, 'UTF8'), 'hex'),encode(convert_to(source_commit, 'UTF8'), 'hex')], ':') FROM schema_registry.releases WHERE schema_version = $1`, nil
 	case model.ProjectionArtifact:
-		return `SELECT array_to_string(ARRAY[encode(convert_to(ra.kind, 'UTF8'), 'hex'),encode(convert_to(ra.artifact_type, 'UTF8'), 'hex'),encode(convert_to(a.artifact_revision, 'UTF8'), 'hex'),encode(convert_to(a.created_under_schema_version, 'UTF8'), 'hex'),encode(convert_to(coalesce(a.schema_class, ''), 'UTF8'), 'hex'),encode(convert_to(coalesce(a.target_schema_version, ''), 'UTF8'), 'hex'),encode(convert_to(a.canonical_uri, 'UTF8'), 'hex'),encode(convert_to(a.payload_media_type, 'UTF8'), 'hex'),encode(convert_to(a.payload_digest, 'UTF8'), 'hex'),encode(convert_to(a.payload_size::text, 'UTF8'), 'hex'),encode(convert_to(coalesce(a.extensions::text, ''), 'UTF8'), 'hex')], ':') FROM schema_registry.release_artifacts AS ra JOIN schema_registry.artifacts AS a ON a.artifact_revision = ra.artifact_revision WHERE ra.schema_version = $1 ORDER BY ra.kind COLLATE "C", ra.artifact_type COLLATE "C"`, nil
+		// Preserve every selection, including unexpected rows, while comparing immutable coordinates and required reachability explicitly.
+		return `SELECT array_to_string(ARRAY[encode(convert_to(ra.kind, 'UTF8'), 'hex'),encode(convert_to(ra.artifact_type, 'UTF8'), 'hex'),encode(convert_to(a.artifact_revision, 'UTF8'), 'hex'),encode(convert_to(a.created_under_schema_version, 'UTF8'), 'hex'),encode(convert_to(coalesce(a.schema_class, ''), 'UTF8'), 'hex'),encode(convert_to(coalesce(a.target_schema_version, ''), 'UTF8'), 'hex'),encode(convert_to(a.canonical_uri, 'UTF8'), 'hex'),encode(convert_to(a.payload_media_type, 'UTF8'), 'hex'),encode(convert_to(a.payload_digest, 'UTF8'), 'hex'),encode(convert_to(a.payload_size::text, 'UTF8'), 'hex'),encode(convert_to(coalesce(a.extensions::text, ''), 'UTF8'), 'hex'),encode(convert_to(coalesce(a.kind, ''), 'UTF8'), 'hex'),encode(convert_to(coalesce(a.artifact_type, ''), 'UTF8'), 'hex'),encode(convert_to(coalesce(reachable.artifact_revision, ''), 'UTF8'), 'hex')], ':') FROM schema_registry.release_artifacts AS ra LEFT JOIN schema_registry.artifacts AS a ON a.artifact_revision = ra.artifact_revision LEFT JOIN schema_registry.activated_revision_reachability AS reachable ON reachable.artifact_revision = a.artifact_revision WHERE ra.schema_version = $1 ORDER BY ra.kind COLLATE "C", ra.artifact_type COLLATE "C"`, nil
 	case model.ProjectionResource:
 		return `SELECT array_to_string(ARRAY[encode(convert_to(ra.artifact_revision, 'UTF8'), 'hex'),encode(convert_to(resource.name, 'UTF8'), 'hex'),encode(convert_to(resource.role, 'UTF8'), 'hex'),encode(convert_to(resource.media_type, 'UTF8'), 'hex'),encode(convert_to(resource.digest, 'UTF8'), 'hex'),encode(convert_to(resource.size::text, 'UTF8'), 'hex')], ':') FROM schema_registry.release_artifacts AS ra JOIN schema_registry.artifact_resources AS resource ON resource.artifact_revision = ra.artifact_revision WHERE ra.schema_version = $1 ORDER BY ra.artifact_revision COLLATE "C", resource.name COLLATE "C"`, nil
 	case model.ProjectionDependency:

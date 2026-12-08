@@ -16,6 +16,7 @@ import (
 	schemaartifacts "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts"
 	artifactmodel "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/artifact"
 	manifestmodel "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/manifest"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/strictjson"
 )
 
 // registerSchemaRoutes installs read-only schema and source-mapping routes when an artifact service exists.
@@ -147,7 +148,8 @@ func (s *Server) schemas(c *gin.Context) {
 		SchemaVersion: version,
 		Items:         items,
 		NextCursor:    next,
-		Links:         v1.Links{v1.LinkTypeSelf: "/v1/releases/" + version + "/schemas"},
+		// Navigation must identify this filtered page, including its effective default limit and continuation token.
+		Links: v1.Links{v1.LinkTypeSelf: collectionSelfLink("/v1/releases/"+version+"/schemas", values, limit)},
 	})
 }
 
@@ -243,10 +245,10 @@ func (s *Server) schemaContexts(c *gin.Context) {
 	})
 }
 
-// parsedDocument copies valid JSON without coercing boolean schemas or sharing the artifact's backing slice.
+// parsedDocument copies strict JSON after service-layer offline format validation.
 func parsedDocument(value model.Descriptor) (json.RawMessage, error) {
-	// Validate JSON syntax without decoding into objects or losing precision-sensitive literals.
-	if !json.Valid(value.Artifact.Payload.Bytes) {
+	// Recheck bounded I-JSON syntax without replacing precision-sensitive literals in the embedded document.
+	if _, err := strictjson.Parse(value.Artifact.Payload.Bytes); err != nil {
 		return nil, postgres.ErrInconsistentState
 	}
 	// Copy the document so response assembly cannot mutate stored artifact bytes through a shared slice.
@@ -431,9 +433,8 @@ func (s *Server) mappingCollection(c *gin.Context, nested, packages bool) {
 	if packages {
 		self += "/packages"
 	}
-	if query := values.Encode(); query != "" {
-		self += "?" + query
-	}
+	// Apply the same effective-query encoding to catalog and nested metadata/package collection paths.
+	self = collectionSelfLink(self, values, limit)
 
 	// Assemble one bounded service result completely before writing either metadata or package pages.
 	var current string

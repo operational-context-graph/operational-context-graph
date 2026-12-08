@@ -1,7 +1,10 @@
 package offline
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"sync"
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -68,6 +71,41 @@ func TestCatalogLoadersResolveOnlyCatalogEntries(t *testing.T) {
 	require.ErrorIs(t, err, errExternalReference)
 	_, err = (CatalogJSONLDLoader(nil)).LoadDocument("https://example.test/context")
 	require.ErrorIs(t, err, errExternalReference)
+}
+
+// TestJSONLDLoaderCopiesStrictNumbers verifies JSON-Gold-compatible copies never mutate shared catalog documents.
+func TestJSONLDLoaderCopiesStrictNumbers(t *testing.T) {
+	// Share one strict-decoded context across callers to expose accidental mutation of maps, arrays, or numeric types.
+	const uri = "https://example.test/context"
+	context := map[string]any{"@version": json.Number("1.1"), "values": []any{json.Number("2"), nil}}
+	loader := CatalogJSONLDLoader{uri: map[string]any{"@context": context}}
+	// Load concurrently, verify standards-compatible numbers, and modify only each returned private copy.
+	var group sync.WaitGroup
+	for range 8 {
+		group.Go(func() {
+			document, err := loader.LoadDocument(uri)
+			if !assert.NoError(t, err) {
+				return
+			}
+			// Mutating nested results must neither affect another caller nor rewrite the original catalog document.
+			copy := document.Document.(map[string]any)["@context"].(map[string]any)
+			assert.Equal(t, float64(1.1), copy["@version"])
+			assert.Equal(t, []any{float64(2), nil}, copy["values"])
+			copy["@version"] = float64(2)
+			copy["values"].([]any)[0] = false
+		})
+	}
+	// Join every caller before proving the original strict numbers and nested values remain unchanged.
+	group.Wait()
+	require.Equal(t, json.Number("1.1"), context["@version"])
+	require.Equal(t, []any{json.Number("2"), nil}, context["values"])
+
+	// Invalid Go numbers and overflowing JSON numbers fail conversion without returning a partial document.
+	for _, value := range []any{math.NaN(), json.Number("1e400")} {
+		document, err := (CatalogJSONLDLoader{uri: value}).LoadDocument(uri)
+		require.Error(t, err)
+		require.Nil(t, document)
+	}
 }
 
 // TestJSONSchemaCompilers checks local references and catalog-only external resolution through the compiler API.

@@ -70,6 +70,7 @@ func TestLoadPrecedenceAndRedaction(t *testing.T) {
 
 // TestLoadLoggingLevels verifies supported YAML levels and environment precedence.
 func TestLoadLoggingLevels(t *testing.T) {
+	// Verify each supported file value before applying a different environment value to prove precedence.
 	for level, want := range map[string]slog.Level{
 		"debug": slog.LevelDebug,
 		"info":  slog.LevelInfo,
@@ -77,12 +78,14 @@ func TestLoadLoggingLevels(t *testing.T) {
 		"error": slog.LevelError,
 	} {
 		t.Run(level, func(t *testing.T) {
+			// Confirm YAML decoding and runtime severity translation agree for this configured level.
 			path := writeConfig(t, validConfig+"logging:\n  level: "+level+"\n")
 			cfg, err := LoadFromFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, level, cfg.Logging.Level)
 			assert.Equal(t, want, cfg.Logging.LogLevel())
 
+			// Choose a distinct override so matching defaults cannot hide a precedence failure.
 			override := "debug"
 			overrideLevel := slog.LevelDebug
 			if level == override {
@@ -100,6 +103,7 @@ func TestLoadLoggingLevels(t *testing.T) {
 
 // TestLoadRejectsInvalidLoggingLevels verifies both sources enforce the supported lowercase severity names.
 func TestLoadRejectsInvalidLoggingLevels(t *testing.T) {
+	// Feed identical invalid severities through both sources and require field-specific validation without a returned configuration.
 	for _, source := range []string{"yaml", "environment"} {
 		for _, level := range []string{"", "verbose", "INFO", "info+1", " info "} {
 			t.Run(source+"/"+level, func(t *testing.T) {
@@ -164,6 +168,7 @@ func TestLoadConvertsConfigurationValues(t *testing.T) {
 
 // TestLoadRequiresNoCursorConfiguration verifies unsigned cursors need no signing, rotation, or expiration settings.
 func TestLoadRequiresNoCursorConfiguration(t *testing.T) {
+	// Load only the required runtime fields; unsigned cursors need no signing keys or expiry settings.
 	cfg, err := LoadFromFile(writeConfig(t, validConfig))
 	require.NoError(t, err)
 	assert.Equal(t, 7, cfg.Admission.MaxInFlight)
@@ -171,6 +176,7 @@ func TestLoadRequiresNoCursorConfiguration(t *testing.T) {
 
 // TestLoadRequiresAdmissionLimit verifies defaults cannot start the service without an explicit positive admission limit.
 func TestLoadRequiresAdmissionLimit(t *testing.T) {
+	// Remove the explicit admission setting and prove defaults cannot silently enable an unbounded request path.
 	contents := strings.Replace(validConfig, "admission:\n  max_in_flight: 7\n", "", 1)
 	_, err := LoadFromFile(writeConfig(t, contents))
 	require.Error(t, err)
@@ -178,6 +184,7 @@ func TestLoadRequiresAdmissionLimit(t *testing.T) {
 
 // TestLoadAllowsSingleAPISlotWithReservedReadinessCapacity verifies one API slot is valid when the pool retains readiness capacity.
 func TestLoadAllowsSingleAPISlotWithReservedReadinessCapacity(t *testing.T) {
+	// Reduce API capacity to one and verify validation still preserves positive pool capacity for readiness.
 	contents := strings.Replace(validConfig, "max_in_flight: 7", "max_in_flight: 1", 1)
 	cfg, err := LoadFromFile(writeConfig(t, contents))
 	require.NoError(t, err)
@@ -248,6 +255,7 @@ func TestLoadRejectsInvalidBoundaries(t *testing.T) {
 
 // TestLoadUsesConfiguredFile verifies Load honors the environment-selected configuration file.
 func TestLoadUsesConfiguredFile(t *testing.T) {
+	// Select a file with a nondefault port through the environment and exercise the public Load entry point.
 	t.Setenv(envFileKey, writeConfig(t, strings.Replace(validConfig, "port: 8081", "port: 9090", 1)))
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -256,8 +264,10 @@ func TestLoadUsesConfiguredFile(t *testing.T) {
 
 // TestLoadPreservesSSLModes verifies configuration accepts omitted settings and every driver-supported mode in every environment.
 func TestLoadPreservesSSLModes(t *testing.T) {
+	// Compare omitted transport settings and every driver-supported mode without introducing a service security policy.
 	for _, mode := range []string{"", "disable", "allow", "prefer", "require", "verify-ca", "verify-full"} {
 		t.Run("sslmode="+mode, func(t *testing.T) {
+			// Keep the full database URL unchanged through YAML loading and ordinary configuration validation.
 			databaseURL := "postgresql://registry@db.example.test:5432/registry"
 			if mode != "" {
 				databaseURL += "?sslmode=" + mode
@@ -272,6 +282,7 @@ func TestLoadPreservesSSLModes(t *testing.T) {
 
 // TestLoadPreservesSSLParameters verifies YAML and environment overrides retain SSL options without disclosing their values.
 func TestLoadPreservesSSLParameters(t *testing.T) {
+	// Combine generated credentials with certificate, negotiation, Server Name Indication (SNI), and protocol options.
 	password, sslPassword := rand.Text(), rand.Text()
 	parameters := url.Values{
 		"sslmode": {"require"}, "sslrootcert": {"/user-selected/root.pem"},
@@ -293,6 +304,7 @@ func TestLoadPreservesSSLParameters(t *testing.T) {
 			}
 			cfg, err := LoadFromFile(writeConfig(t, contents))
 			require.NoError(t, err)
+			// Parsing must preserve user input while the independently generated log summary omits all sensitive URL fields.
 			assert.Equal(t, target.String(), cfg.Database.URL)
 			redacted := fmt.Sprint(cfg.Redacted())
 			for _, value := range []string{password, sslPassword, "sslmode", "/user-selected/"} {
@@ -304,6 +316,7 @@ func TestLoadPreservesSSLParameters(t *testing.T) {
 
 // TestLoadReportsSourceAndDecodeFailures verifies malformed YAML, invalid typed overrides, and missing files preserve useful failure classifications.
 func TestLoadReportsSourceAndDecodeFailures(t *testing.T) {
+	// Separate malformed input from typed conversion failures so each layer retains its useful error classification.
 	for _, test := range []struct{ name, contents, key, value, want string }{
 		{name: "malformed YAML", contents: "server: [", want: "load configuration file"},
 		{name: "invalid integer", contents: validConfig, key: "SERVER__PORT", value: "not-an-integer", want: "decode configuration"},
@@ -318,12 +331,14 @@ func TestLoadReportsSourceAndDecodeFailures(t *testing.T) {
 			assert.Nil(t, cfg)
 		})
 	}
+	// Missing optional-file targets preserve the filesystem sentinel rather than returning a partially loaded configuration.
 	_, err := LoadFromFile(filepath.Join(t.TempDir(), "missing.yaml"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 // TestDatabaseConfigHost verifies host extraction preserves ports and handles empty or malformed URLs.
 func TestDatabaseConfigHost(t *testing.T) {
+	// Verify exact host/port extraction for ordinary and IPv6 authorities, with empty results for unusable targets.
 	for _, test := range []struct{ name, target, want string }{
 		{name: "host with port", target: "postgresql://registry@db.example.test:5432/registry?sslmode=verify-full", want: "db.example.test:5432"},
 		{name: "host without port", target: "postgresql://registry@db.example.test/registry", want: "db.example.test"},
@@ -333,6 +348,7 @@ func TestDatabaseConfigHost(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := DatabaseConfig{URL: test.target}
+			// The direct helper and log-safe configuration summary must expose the same credential-free authority.
 			assert.Equal(t, test.want, cfg.Host())
 			assert.Equal(t, test.want, (Config{Database: cfg}).Redacted()["database_host"])
 		})
@@ -341,6 +357,7 @@ func TestDatabaseConfigHost(t *testing.T) {
 
 // configWithDatabaseURL replaces the fixture URL without duplicating YAML keys or rewriting URL parameters.
 func configWithDatabaseURL(databaseURL string) string {
+	// Locate only the fixture URL's line, preserving every other YAML key and the supplied URL's exact parameter spelling.
 	start := strings.Index(validConfig, "url: ") + len("url: ")
 	end := start + strings.Index(validConfig[start:], "\n")
 	return validConfig[:start] + databaseURL + validConfig[end:]
@@ -349,6 +366,7 @@ func configWithDatabaseURL(databaseURL string) string {
 // writeConfig creates a test-owned configuration file with restrictive permissions and automatic directory cleanup.
 func writeConfig(t *testing.T, contents string) string {
 	t.Helper()
+	// Give each caller an automatically cleaned directory and write its fixture with owner-only permissions.
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
 	return path

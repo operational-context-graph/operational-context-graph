@@ -790,6 +790,7 @@ func TestReleaseDescriptorExposesCompleteChangeSummary(t *testing.T) {
 
 // TestReleaseQueryUsesConfiguredLimit verifies route parsing applies the configured decoded query value limit.
 func TestReleaseQueryUsesConfiguredLimit(t *testing.T) {
+	// Provide one visible release so query admission, rather than missing data, determines the response.
 	server := releaseTestServer(&releaseTestSnapshot{
 		current: model.CurrentState{SchemaVersion: "1.0.0", ActivationSequence: 1, SnapshotSequence: 1},
 		releases: []model.Release{{
@@ -797,6 +798,7 @@ func TestReleaseQueryUsesConfiguredLimit(t *testing.T) {
 			ManifestDigest: "sha-256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		}},
 	})
+	// The same decoded value crosses only the configured boundary; increasing the limit must restore successful parsing.
 	server.cfg.Server.MaxQueryValueBytes = 1
 	assert.Equal(t, http.StatusBadRequest, serveStatus(server, "/v1/releases?limit=10"))
 	server.cfg.Server.MaxQueryValueBytes = 2
