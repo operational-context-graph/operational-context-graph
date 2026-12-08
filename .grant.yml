@@ -65,6 +65,16 @@ ignore-packages:
   - dario.cat/mergo # BSD-3-Clause
   - github.com/moby/patternmatcher # Apache-2.0
 
+  # TODO: Temporary workaround
+  # Test dependency of github.com/moby/moby/api, which itself is a transitive dependency of github.com/testcontainers/testcontainers-go.
+  # This dependency only shows up in the 'go.sum' file of the schema registry component. 'go mod tidy' also loads tests in
+  # dependencies when determining which checksums to retain. Those tests can introduce checksum entries without introducing
+  # a corresponding requirement in the 'go.mod' file. This itself is not necessarily a problem: 'go.sum' records checksums
+  # used to authenticate dependency downloads. It is not a dependency declaration or a strict lockfile. When creating an
+  # SBOM locally, Syft also doesn't add this to the SBOM. But for some reason the SBOM created by the GitHub Action does
+  # contain it, and the Grant license check fails due to the MPL license.
+  - pgregory.net/rapid # MPL-2.0
+
   # Node.js package manager
   - pnpm # MIT
   - "@pnpm/exe.*" # platform-specific binary distributions that lack SPDX metadata in the SBOM
