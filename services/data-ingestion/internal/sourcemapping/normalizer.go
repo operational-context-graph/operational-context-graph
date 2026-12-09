@@ -241,7 +241,7 @@ func normalizeOctobusLog(record ingest.IngestRecord) ([]ingest.IngestRecord, err
 	epochSecs := tsNanos / 1_000_000_000
 
 	hostName := getString(inner, "log.syslog.hostname", "fqdn")
-	recordID := getString(inner, "sap.ocb.event.hash")
+	recordID := getString(inner, "event.hash", "sap.ocb.event.hash")
 	severity := toSeverityEnum(getString(inner, "syslog_severity"))
 	body := getString(inner, "message")
 
@@ -267,8 +267,8 @@ func normalizeOctobusLog(record ingest.IngestRecord) ([]ingest.IngestRecord, err
 		"body":               body,
 		"resource_attributes": map[string]any{
 			"host.name":    hostName,
-			"cluster.name": getString(inner, "sap.ocb.cluster.name"),
-			"tenant.id":    getString(inner, "sap.ocb.tenant.id"),
+			"cluster.name": getString(inner, "cluster.name", "sap.ocb.cluster.name"),
+			"tenant.id":    getString(inner, "tenant.id", "sap.ocb.tenant.id"),
 		},
 		"attributes": map[string]any{
 			"syslog_facility":      getString(inner, "syslog_facility"),
