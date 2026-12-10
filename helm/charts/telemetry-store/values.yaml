@@ -5,7 +5,7 @@ replicaCount: 3
 image:
   repository: ghcr.io/operational-context-graph/telemetry-store
   tag: "0.0.1"
-  digest: "sha256:5fe56d740c06dfd911af187850bf095069d4ca73cbe3254dbbb44f692db77ab1"
+  digest: ""
   pullPolicy: IfNotPresent
 
 # Container port the service listens on (matches HTTP_PORT default).
