@@ -7,7 +7,7 @@ metadata:
     app.kubernetes.io/name: doris
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/managed-by: {{ .Release.Service }}
-  {{- with .Values.commonAnnotations }}
+  {{- with .Values.customAnnotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}

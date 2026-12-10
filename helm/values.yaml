@@ -6,25 +6,25 @@ global: {}
 # Wave 2 — connectors and collectors: start after services are ready.
 #
 # postgresql:
-#   commonAnnotations:
+#   customAnnotations:
 #     argocd.argoproj.io/sync-wave: "0"
 # doris:
-#   commonAnnotations:
+#   customAnnotations:
 #     argocd.argoproj.io/sync-wave: "0"
 # data-ingestion:
-#   commonAnnotations:
+#   customAnnotations:
 #     argocd.argoproj.io/sync-wave: "1"
 # inventory-store:
-#   commonAnnotations:
+#   customAnnotations:
 #     argocd.argoproj.io/sync-wave: "1"
 # telemetry-store:
-#   commonAnnotations:
+#   customAnnotations:
 #     argocd.argoproj.io/sync-wave: "1"
 # inventory-connector:
-#   commonAnnotations:
+#   customAnnotations:
 #     argocd.argoproj.io/sync-wave: "2"
 # otelcol:
-#   commonAnnotations:
+#   customAnnotations:
 #     argocd.argoproj.io/sync-wave: "2"
 
 postgresql:

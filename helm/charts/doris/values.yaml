@@ -80,8 +80,8 @@ beSpec:
   # Set to false in production (this bypasses the BE startup check for nofile/nproc ulimits)
   skipUlimitCheck: true
 
-# commonAnnotations are added to all Kubernetes resource metadata.annotations.
+# customAnnotations are added to all Kubernetes resource metadata.annotations.
 # Use for CD-system metadata, for example ArgoCD sync waves:
-#   commonAnnotations:
+#   customAnnotations:
 #     argocd.argoproj.io/sync-wave: "0"
-commonAnnotations: {}
+customAnnotations: {}

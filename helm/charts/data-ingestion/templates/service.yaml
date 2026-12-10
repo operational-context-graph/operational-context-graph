@@ -4,7 +4,7 @@ metadata:
   name: {{ include "data-ingestion.fullname" . }}
   labels:
     {{- include "data-ingestion.labels" . | nindent 4 }}
-  {{- with .Values.commonAnnotations }}
+  {{- with .Values.customAnnotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}

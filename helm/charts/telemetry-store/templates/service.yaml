@@ -4,7 +4,7 @@ metadata:
   name: {{ include "telemetry-store.fullname" . }}
   labels:
     {{- include "telemetry-store.labels" . | nindent 4 }}
-  {{- with .Values.commonAnnotations }}
+  {{- with .Values.customAnnotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}

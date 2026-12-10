@@ -4,7 +4,7 @@ metadata:
   name: {{ include "inventory-connector.fullname" . }}
   labels:
     {{- include "inventory-connector.labels" . | nindent 4 }}
-  {{- with .Values.commonAnnotations }}
+  {{- with .Values.customAnnotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
@@ -20,7 +20,7 @@ spec:
         metadata:
           labels:
             {{- include "inventory-connector.selectorLabels" . | nindent 12 }}
-          {{- with .Values.podAnnotations }}
+          {{- with .Values.customPodAnnotations }}
           annotations:
             {{- toYaml . | nindent 12 }}
           {{- end }}

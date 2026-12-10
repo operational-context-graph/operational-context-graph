@@ -34,11 +34,11 @@ dataIngestionEndpoint: "ocg-data-ingestion:9090"
 
 resources: {}
 
-# commonAnnotations are added to all Kubernetes resource metadata.annotations.
+# customAnnotations are added to all Kubernetes resource metadata.annotations.
 # Use for CD-system metadata, for example ArgoCD sync waves:
-#   commonAnnotations:
+#   customAnnotations:
 #     argocd.argoproj.io/sync-wave: "3"
-commonAnnotations: {}
+customAnnotations: {}
 
-# podAnnotations are added to the Deployment pod template metadata.annotations.
-podAnnotations: {}
+# customPodAnnotations are added to the Deployment pod template metadata.annotations.
+customPodAnnotations: {}

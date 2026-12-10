@@ -4,7 +4,7 @@ metadata:
   name: {{ include "otelcol.fullname" . }}
   labels:
     {{- include "otelcol.labels" . | nindent 4 }}
-  {{- with .Values.commonAnnotations }}
+  {{- with .Values.customAnnotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}

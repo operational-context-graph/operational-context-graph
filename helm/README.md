@@ -104,19 +104,19 @@ helm upgrade --install ocg helm/ \
 
 ## Brownfield CD system integration (ArgoCD, Flux)
 
-Every component in the chart exposes a `commonAnnotations` map. Set it to inject CD-system-specific metadata — such as ArgoCD sync-wave annotations — into the Kubernetes resources the chart generates, without forking or post-processing the chart.
+Every component in the chart exposes a `customAnnotations` map. Set it to inject CD-system-specific metadata — such as ArgoCD sync-wave annotations — into the Kubernetes resources the chart generates, without forking or post-processing the chart.
 
 ```yaml
 # values-argocd.yaml — example with ArgoCD sync waves
 postgresql:
-  commonAnnotations:
+  customAnnotations:
     argocd.argoproj.io/sync-wave: "0"
 doris:
-  commonAnnotations:
+  customAnnotations:
     argocd.argoproj.io/sync-wave: "0"
 data-ingestion:
-  commonAnnotations:
+  customAnnotations:
     argocd.argoproj.io/sync-wave: "1"
 ```
 
-A standard `helm install` without any CD-specific values passes without errors — `commonAnnotations` defaults to `{}` for all components.
+A standard `helm install` without any CD-specific values passes without errors — `customAnnotations` defaults to `{}` for all components.
