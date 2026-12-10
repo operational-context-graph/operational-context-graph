@@ -52,12 +52,3 @@ components:
           type: File/v1
           mediaType: application/yaml
           path: ./bin/image-values.yaml
-    labels:
-      - name: component.version/data-ingestion
-        value: 0.0.1
-      - name: component.version/inventory-connector
-        value: 0.0.1
-      - name: component.version/inventory-store
-        value: 0.0.1
-      - name: component.version/telemetry-store
-        value: 0.0.1
