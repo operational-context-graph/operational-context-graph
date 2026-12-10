@@ -1,37 +1,37 @@
 {
-  "iri": "urn:ocg:log/octobus/ap-jp-1-lb215b.cc.ap-jp-1.cloud.sap:1782838801:5e1af1b5-cf4d-486b-bace-a54301f13833",
+  "iri": "urn:ocg:log/octobus/lb-001.example.com:1782838801:00000000-0000-0000-0000-000000000000",
   "artifact_type": "LogRecord",
   "source_system": "octobus",
   "extensions": {
-    "event_hash": "5e1af1b5-cf4d-486b-bace-a54301f13833",
-    "fqdn": "ap-jp-1-lb215b.cc.ap-jp-1.cloud.sap"
+    "event_hash": "00000000-0000-0000-0000-000000000000",
+    "fqdn": "lb-001.example.com"
   },
   "timestamp": "2026-06-30T17:00:01.397921449Z",
   "observed_timestamp": "2026-06-30T17:00:01.397921449Z",
   "signal_type": "LogRecord",
-  "record_id": "5e1af1b5-cf4d-486b-bace-a54301f13833",
-  "host_name": "ap-jp-1-lb215b.cc.ap-jp-1.cloud.sap",
+  "record_id": "00000000-0000-0000-0000-000000000000",
+  "host_name": "lb-001.example.com",
   "resource_attributes": {
-    "host.name": "ap-jp-1-lb215b.cc.ap-jp-1.cloud.sap",
-    "cluster.name": "cca-apjp1-ocb",
-    "tenant.id": "c0002"
+    "host.name": "lb-001.example.com",
+    "cluster.name": "cluster-0",
+    "tenant.id": "t0000"
   },
   "attributes": {
     "syslog_facility": "security/authorization",
     "syslog_pri": "85",
     "syslog_severity_code": 5,
     "tags": [
-      "sap.ocb.message_json_skipped",
-      "sap.ocb.ccloud",
-      "sap.ocb.tenant_id",
-      "sap.ocb.syslog_pri",
-      "sap.ocb.timestamps",
-      "sap.ocb.pipeline_version",
-      "sap.ocb.fqdn",
-      "sap.ocb.cnd-hostname"
+      "log.message_json_skipped",
+      "log.source",
+      "log.tenant_id",
+      "log.syslog_pri",
+      "log.timestamps",
+      "log.pipeline_version",
+      "log.fqdn",
+      "log.hostname"
     ]
   },
-  "source_object_id": "ap-jp-1-lb215b.cc.ap-jp-1.cloud.sap",
+  "source_object_id": "lb-001.example.com",
   "severity": "INFO",
-  "body": "<85>2026-06-30T17:00:01.393344+00:00 ap-jp-1-lb215b.cc.ap-jp-1.cloud.sap audit-service[12]: priority=\"Notice\" version=1.0 msgid=0x1f03000000000002 msg=\"audit\" user=\"cc-snmpcollector/359398572\" cmd=\"terminated session (reason: normal)\"."
+  "body": "<85>2026-06-30T17:00:01.393344+00:00 lb-001.example.com audit-service[12]: priority=\"Notice\" version=1.0 msgid=0x0000000000000000 msg=\"audit\" user=\"svc-collector/1000\" cmd=\"terminated session (reason: normal)\"."
 }
