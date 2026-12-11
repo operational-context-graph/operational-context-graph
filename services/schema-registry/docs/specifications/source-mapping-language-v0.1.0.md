@@ -591,7 +591,9 @@ the content of a condition program.
 The semantics of every accepted CEL construct are those of the
 [CEL language definition](https://github.com/cel-expr/cel-spec/blob/v0.27.0/doc/langdef.md) and its standard
 definitions in [CEL specification release v0.27.0](https://github.com/cel-expr/cel-spec/releases/tag/v0.27.0). A later
-release of CEL does not change this language. A new language version MUST adopt such a release explicitly.
+release of CEL does not change this language. A new language version MUST adopt such a release explicitly. The
+exceptions are the functions that [String functions](#string-functions) defines. The CEL language definition does not
+define them, and the restricted `string(x)` function follows the rules of that section.
 
 The source mapping language restricts CEL to a safe subset. Every expression MUST satisfy the rules of this section, the
 rules of this section take precedence over the CEL language definition. This section restricts the accepted syntax,
@@ -623,14 +625,17 @@ The source mapping language accepts the following CEL constructs. It rejects eve
 | Conversions | `int(x)`, `double(x)`, for numbers and strings as CEL defines them |
 | Size | `size(x)` for strings, lists, and maps |
 | String predicates | `s.startsWith(t)`, `s.endsWith(t)`, `s.contains(t)`, `s.matches(regex)` |
+| String functions | `string(x)`, `s.lowerAscii()`, `s.upperAscii()`, `s.trim()`, `s.replace(old, new)`, `s.split(sep)`. See [String functions](#string-functions). |
 
 The following constructs are not accepted:
 
 - The macros `all`, `exists`, `exists_one`, `filter`, and `map`. They are the only way to iterate in CEL. The source
   mapping language handles arrays with `collect` and `forEach`.
 - Literals of the types `uint` and `bytes`, and the functions that create other CEL types, such as `timestamp`,
-  `duration`, `bytes`, `uint`, `string`, `bool`, `type`, and `dyn`.
-- Extension libraries of CEL and optional syntax, such as `?.` and `optional.of`.
+  `duration`, `bytes`, `uint`, `bool`, `type`, and `dyn`. The function `string` is accepted only as
+  [String functions](#string-functions) defines.
+- Extension libraries of CEL and optional syntax, such as `?.` and `optional.of`. The functions listed in the table
+  above are the only accepted functions of CEL extension libraries.
 - Any function that an execution profile does not declare as a CEL function.
 
 An execution engine MUST decide acceptance on the parsed syntax tree of the expression and not on its text. An engine
@@ -641,6 +646,34 @@ The string predicate `s.matches(regex)` returns `true` when the string `s` conta
 `regex`. The match is not anchored. To match the complete string, start the expression with `^` and end it with `$`, for
 example `source.site.matches('^BER-[0-9]+$')`. The regular expressions use the syntax of the
 [RE2](https://github.com/google/re2/wiki/Syntax) library, as the CEL specification defines.
+
+#### String functions
+
+The language accepts a small set of functions to build and normalize strings. The CEL language definition defines
+`string(x)` only for the CEL types of the pinned release. The other functions are not part of it. This specification
+defines all of them in the following table. An engine MUST NOT apply other behavior, for example from a CEL extension
+library.
+
+Every argument and every receiver MUST have the type that the table shows. Any other type raises a CEL error. This
+includes `null`. Strings are sequences of Unicode scalar values.
+
+| Function | Arguments | Result |
+| --- | --- | --- |
+| `string(x)` | `x` is an `int`, a `bool`, or a `string` | For an `int`, its base 10 representation. A negative number starts with `-`. The result has no `+` sign and no leading zero. For a `bool`, `"true"` or `"false"`. For a `string`, the same string. |
+| `s.lowerAscii()` | none | A copy of `s`. The letters `A` to `Z` become `a` to `z`. All other characters stay the same. |
+| `s.upperAscii()` | none | A copy of `s`. The letters `a` to `z` become `A` to `Z`. All other characters stay the same. |
+| `s.trim()` | none | A copy of `s` without the leading and trailing characters that have the Unicode `White_Space` property. The zero-width space U+200B does not have it. |
+| `s.replace(old, new)` | `old` and `new` are strings. `old` MUST NOT be empty. | A copy of `s` where each non-overlapping occurrence of `old` is replaced with `new`. The search runs from left to right. `new` can be empty. |
+| `s.split(sep)` | `sep` is a string. `sep` MUST NOT be empty. | A list of the substrings of `s` between the occurrences of `sep`, in order. Adjacent separators produce empty strings. A string without `sep` produces a list with one element, the string itself. |
+
+An empty `old` or `sep` raises a CEL error. The case functions are ASCII-only on purpose. They do not depend on a locale
+or on Unicode case mapping, so every engine returns the same result.
+
+The function `string(x)` rejects a `double`. The CEL language definition does not define the text of a converted
+`double`, and a JSON number becomes an `int` or a `double` depending on how the source system writes it. To build a
+string from a number, convert it to an `int` first. For example, `'device-' + string(int(source.id))` gives
+`device-123` for the source values `123` and `123.0`. The expression `int(x)` truncates a `double` toward zero, so `123.9`
+gives `123`. It fails for a value outside the 64-bit range and for a string that is not an integer, as CEL defines.
 
 ### JSON values in expressions
 
