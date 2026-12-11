@@ -627,7 +627,7 @@ The source mapping language accepts the following CEL constructs. It rejects eve
 | Membership | `x in list`, `key in map` |
 | Conversions | `int(x)`, `double(x)`, for numbers and strings as CEL defines them |
 | Size | `size(x)` for strings, lists, and maps |
-| String predicates | `s.startsWith(t)`, `s.endsWith(t)`, `s.contains(t)`, `s.matches(regex)` |
+| String predicates | `s.startsWith(t)`, `s.endsWith(t)`, `s.contains(t)`, and `s.matches('regex')`. The argument of `matches` MUST be a string literal. |
 | String functions | `string(x)`, `s.lowerAscii()`, `s.upperAscii()`, `s.trim()`, `s.replace(old, new)`, `s.split(sep)`. See [String functions](#string-functions). |
 
 The following constructs are not accepted:
@@ -645,10 +645,17 @@ An execution engine MUST decide acceptance on the parsed syntax tree of the expr
 MUST NOT detect forbidden constructs with text search. A function that is not in the preceding table, and that the
 execution profile does not declare, MUST fail compilation.
 
-The string predicate `s.matches(regex)` returns `true` when the string `s` contains a match for the regular expression
-`regex`. The match is not anchored. To match the complete string, start the expression with `^` and end it with `$`, for
-example `source.site.matches('^BER-[0-9]+$')`. The regular expressions use the syntax of the
+The string predicate `s.matches('regex')` returns `true` when the string `s` contains a match for the regular expression
+`regex`. The match is not anchored. To match the complete string, start the regular expression with `^` and end it with
+`$`, for example `source.site.matches('^BER-[0-9]+$')`. The regular expressions use the syntax of the
 [RE2](https://github.com/google/re2/wiki/Syntax) library, as the CEL specification defines.
+
+The argument of `matches` MUST be a single string literal in the program text. A variable, a member access, a function
+call, or a concatenation of literals is not a string literal, even when its value is constant. The expression
+`source.x.matches(source.pattern)` is invalid. An execution engine MUST decide this on the parsed syntax tree. It MUST
+reject an expression that violates this rule with a corresponding diagnostic. It MUST also reject a literal that is not
+a valid RE2 regular expression at compilation. A regular expression therefore never depends on source data. This keeps
+the cost of compiling and matching it under the control of the program author.
 
 #### String functions
 
