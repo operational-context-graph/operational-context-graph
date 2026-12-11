@@ -177,7 +177,8 @@ A JSON value is an object, an array, a string, a number, `true`, `false`, or `nu
 - A string is a sequence of Unicode scalar values.
 - A number is an arbitrary-precision decimal value. The language does not limit its magnitude or precision. Expressions
   limit it. See [Numbers in expressions](#numbers-in-expressions).
-- The language has no implicit conversions between JSON types.
+- The language has no implicit conversions between JSON types. Expressions compare an `int` and a `double` by value. See
+  [Numbers in expressions](#numbers-in-expressions).
 
 ### Missing and null
 
@@ -578,13 +579,22 @@ The selected values form the list of inputs that [Handling of selector results](
 
 The source mapping language uses the [Common Expression Language (CEL)](https://cel.dev/) for conditions and for computed
 values. An expression is the string value in `cel`, `when`, or `forEach.when` members of a transformation program, or
-the content of a condition program. The source mapping language restricts CEL to a safe subset. Every expression MUST
-satisfy the rules of this section.
+the content of a condition program.
+
+The semantics of every accepted CEL construct are those of the
+[CEL language definition](https://github.com/cel-expr/cel-spec/blob/v0.27.0/doc/langdef.md) and its standard
+definitions in [CEL specification release v0.27.0](https://github.com/cel-expr/cel-spec/releases/tag/v0.27.0). A later
+release of CEL does not change this language. A new language version MUST adopt such a release explicitly.
+
+The source mapping language restricts CEL to a safe subset. Every expression MUST satisfy the rules of this section, the
+rules of this section take precedence over the CEL language definition. This section restricts the accepted syntax,
+and it defines how JSON values map to CEL values. The source mapping language does not use the JSON mapping of the CEL
+language definition.
 
 ### Environment
 
 An expression sees only the variables defined in the [Evaluation context](#evaluation-context). Both variables have the
-CEL type [`dyn`](https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md#gradual-type-checking), because JSON
+CEL type [`dyn`](https://github.com/cel-expr/cel-spec/blob/v0.27.0/doc/langdef.md#gradual-type-checking), because JSON
 structure is not known at compile time. An expression MUST NOT reference any other identifier. CEL has no access to the
 clock, random numbers, the network, files, or the environment. The source mapping language adds none.
 
@@ -625,6 +635,23 @@ The string predicate `s.matches(regex)` returns `true` when the string `s` conta
 example `source.site.matches('^BER-[0-9]+$')`. The regular expressions use the syntax of the
 [RE2](https://github.com/google/re2/wiki/Syntax) library, as the CEL specification defines.
 
+### JSON values in expressions
+
+The variables `source` and `item` hold JSON values. The source mapping language maps them to CEL values when an
+expression reads them:
+
+| JSON value | CEL value |
+| --- | --- |
+| Object | A `map` with string keys. Each member value is mapped recursively. |
+| Array | A `list`. Each element is mapped recursively. |
+| String | A `string` |
+| `true`, `false` | A `bool` |
+| `null` | The value `null` |
+| Number | An `int` or a `double`. See [Numbers in expressions](#numbers-in-expressions). |
+
+A member with the value `null` is present. The expression `has(source.a)` returns `true` for `{"a": null}`. A member
+that is absent from the object is not present, and reading it raises a CEL error.
+
 ### Numbers in expressions
 
 CEL has the numeric types `int` (signed 64-bit integer) and `double` (IEEE 754 binary64). The source mapping language
@@ -638,8 +665,12 @@ An execution engine MUST fail evaluation of an expression if a number cannot be 
 diagnostic. The conversion happens when the expression reads the number or returns the map or list that contains it.
 A number that no expression reads never fails this conversion check.
 
-CEL does not convert between `int` and `double` implicitly. For example, `source.temperature_f - 32.0` fails when
-`temperature_f` is an `int`. Use `double(source.temperature_f) - 32.0` instead.
+CEL does not convert between `int` and `double` implicitly in arithmetic. For example, `source.temperature_f - 32.0` fails
+when `temperature_f` is an `int`. Use `double(source.temperature_f) - 32.0` instead.
+
+Equality, ordering, and membership are different. They compare an `int` and a `double` by their mathematical value, as
+CEL defines. The expressions `1 == 1.0` and `1 < 1.5` are both `true`, and `1 in [1.0, 2.0]` is `true`. These
+comparisons convert no value. A comparison does not depend on whether a source system writes `1` or `1.0`.
 
 Arithmetic with `int` and `double` uses the semantics of CEL. This means binary floating-point arithmetic for `double`.
 The source mapping language does not provide exact decimal arithmetic or arithmetic beyond 64 bits. A source mapping
@@ -667,14 +698,35 @@ An execution engine MUST fail the evaluation of an expression with a correspondi
 occur:
 
 - An expression that raises a CEL error, for example because of a missing member, a type mismatch, an integer overflow,
-  or a division of integers by zero.
+  or a division of integers by zero. The exceptions are the errors that CEL ignores. See
+  [Errors in logical operators](#errors-in-logical-operators).
 - A `when` expression or a condition program returns a value that is not a boolean.
 - An expression result is not a JSON value.
+
+When several sub-expressions raise a CEL error, CEL does not define which error the evaluation reports. The diagnostic
+of such a failure MAY identify any of these errors.
 
 An expression that reads a missing member fails. To handle missing members, test them with `has(...)` in a condition, or
 use a selector with `default`, `required`, or `onMissing` modifiers. The `has` macro tests only the last member of its
 operand. The earlier members MUST exist. The expression `has(source.a.b)` fails when `a` is missing. Write
-`has(source.a) && has(source.a.b)` to test both.
+`has(source.a) && has(source.a.b)` to test both. This works because `has(source.a)` is `false` when `a` is missing, and
+the error in the other operand is then ignored (see the next section for an explanation why).
+
+#### Errors in logical operators
+
+The operators `&&` and `||` follow the CEL definition and do not evaluate strictly from left to right. When one operand
+determines the result, the other operand MAY or MAY NOT be evaluated, and an error in it is ignored. An operand
+determines the result when it is `false` for `&&` and `true` for `||`. Both operators are commutative with respect to
+errors. For example, `source.a.b == 1 && false` evaluates to `false` even when `source.a` is missing, and
+`true || source.a.b == 1` evaluates to `true`.
+
+An engine MUST NOT define a different behavior, for example by always evaluating the left operand first and failing on
+its error. An engine MUST evaluate the conditional `c ? a : b` strictly. It evaluates `c`, and then only the selected
+branch. An error in the other branch is never raised.
+
+To get left-to-right evaluation, use the conditional: write `c ? e : false` for `c && e`, and `c ? true : e` for
+`c || e`. A program can rely on this order to guard a member access, for example
+`has(source.a) ? source.a.b == 1 : false`.
 
 ## Transformation steps
 
