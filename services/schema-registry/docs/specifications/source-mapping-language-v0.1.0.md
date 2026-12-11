@@ -711,18 +711,19 @@ second step receives the result of the first step:
   "from": "$.asset.temperature_f",
   "transformChain": [
     {"name": "convert_unit", "args": {"sourceUnit": "[degF]", "targetUnit": "Cel"}},
-    {"name": "round_to_integer"}
+    {"name": "roundToInteger"}
   ]
 }
 ```
 
-The functions `rfc3339-utc`, `convert_unit`, and `round_to_integer` are illustrative. This specification document does
+The functions `rfc3339-utc`, `convert_unit`, and `roundToInteger` are illustrative. This specification document does
 not define them. The names and the meaning of the arguments are defined by the execution engine. The source mapping
 language checks only that `args` is a JSON object.
 
-A function name MUST match the regular expression `[a-z][a-z0-9]*([-_][a-z0-9]+)*`. It starts with a lowercase letter
-and can contain lowercase letters, digits, hyphens, and underscores. A hyphen or an underscore MUST be followed by a
-letter or a digit, so a name cannot end with a separator or contain two separators in a row.
+A function name MUST match the regular expression `[a-z][a-zA-Z0-9]*([-_][a-zA-Z0-9]+)*`. It starts with a lowercase
+letter and can contain letters of both cases, digits, hyphens, and underscores. A hyphen or an underscore MUST be
+followed by a letter or a digit, so a name cannot end with a separator or contain two separators in a row. Function
+names are case-sensitive, so `roundToInteger` and `roundtointeger` are different names.
 
 The values in `args` are static JSON values. They are never selectors or expressions. A step cannot read other source
 values. When a conversion needs several source values, use an expression.
