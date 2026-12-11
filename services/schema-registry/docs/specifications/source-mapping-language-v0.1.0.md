@@ -549,6 +549,9 @@ names.
 | Index | `[0]`, `[12]` | [`index-selector`](https://www.rfc-editor.org/info/rfc9535/#name-syntax-5) with a non-negative integer |
 | Wildcard | `[*]`, `.*` | [`wildcard-selector`](https://www.rfc-editor.org/info/rfc9535/#name-collected-abnf-grammars) |
 
+A selector MUST NOT contain blank space outside of a quoted name. RFC 9535 allows blank space between some tokens. This
+language does not.
+
 A bracketed segment contains exactly one selector. The language rejects:
 
 - Descendant segments (`..`)

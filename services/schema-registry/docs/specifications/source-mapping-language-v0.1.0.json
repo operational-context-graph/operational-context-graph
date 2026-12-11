@@ -2,11 +2,18 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://operational-context-graph.dev/schemas/source-mapping-language-0.1.0.json",
   "title": "Operational Context Graph (OCG) source mapping language v0.1.0",
+  "$comment": "Validators MUST enable format assertions for 'uri'.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "rules"],
+  "if": {"not": {"required": ["forEach"]}},
+  "then": {
+    "properties": {
+      "rules": {"items": {"not": {"required": ["fromItem"]}}}
+    }
+  },
   "properties": {
-    "$schema": {"type": "string"},
+    "$schema": {"$ref": "#/$defs/absoluteUri"},
     "version": {"const": "0.1.0"},
     "onMissing": {"enum": ["error", "skip"]},
     "onConversionError": {"const": "error"},
@@ -15,7 +22,7 @@
       "additionalProperties": false,
       "required": ["from"],
       "properties": {
-        "from": {"type": "string", "pattern": "^\\$"},
+        "from": {"$ref": "#/$defs/selector"},
         "when": {"type": "string", "minLength": 1}
       }
     },
@@ -26,6 +33,22 @@
     }
   },
   "$defs": {
+    "absoluteUri": {
+      "type": "string",
+      "minLength": 1,
+      "format": "uri",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:(?:[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*$",
+      "not": {"pattern": "[\\r\\n\u2028\u2029]"}
+    },
+    "selector": {
+      "type": "string",
+      "pattern": "^\\$(?:\\.(?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*|\\.\\*|\\[\\*\\]|\\[(?:0|[1-9][0-9]*)\\]|\\['(?:[^'\\\\\\x00-\\x1F]|\\\\['bfnrt/\\\\]|\\\\u[0-9A-Fa-f]{4})*'\\]|\\[\"(?:[^\"\\\\\\x00-\\x1F]|\\\\[\"bfnrt/\\\\]|\\\\u[0-9A-Fa-f]{4})*\"\\])*$",
+      "not": {"pattern": "[\\r\\n]"}
+    },
+    "jsonPointer": {
+      "type": "string",
+      "pattern": "^(?:/(?:[^~/]|~[01])*)+$"
+    },
     "transformStep": {
       "type": "object",
       "additionalProperties": false,
@@ -40,10 +63,10 @@
       "additionalProperties": false,
       "required": ["target"],
       "properties": {
-        "target": {"type": "string", "pattern": "^/"},
+        "target": {"$ref": "#/$defs/jsonPointer"},
         "value": true,
-        "from": {"type": "string", "pattern": "^\\$"},
-        "fromItem": {"type": "string", "pattern": "^\\$"},
+        "from": {"$ref": "#/$defs/selector"},
+        "fromItem": {"$ref": "#/$defs/selector"},
         "cel": {"type": "string", "minLength": 1},
         "when": {"type": "string", "minLength": 1},
         "required": {"type": "boolean"},
