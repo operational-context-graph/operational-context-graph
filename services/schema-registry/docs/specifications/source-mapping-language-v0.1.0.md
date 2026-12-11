@@ -2,10 +2,10 @@
 
 The _source mapping language_ defines how a source mapping transforms a record from a source system into records of the
 canonical data model of the _Operational Context Graph (OCG)_. A source mapping is a schema artifact in the Schema
-Registry. Its transformation logic is written in a specific language. The _Operational Context Graph (OCG)_ provides
-a small, declarative, domain-specific language (DSL) built on JSON as a default. This document specifies the syntax and
-the semantics of programs written in this language. It states which behavior a program has, independent of the software
-that runs it.
+Registry. Its transformation logic is written in a specific language. The _Operational Context Graph_ provides a small,
+declarative, domain-specific language (DSL) built on JSON as a default. This document specifies the syntax and the
+semantics of programs written in this language. It states which behavior a program has, independent of the software that
+runs it.
 
 ## Related documents
 
@@ -430,7 +430,7 @@ For each rule of a transformation program, the engine performs these steps in or
 
 1. Condition: When the rule has a `when` condition, evaluate it. The result MUST be a boolean, otherwise the evaluation
    fails with a corresponding diagnostic. When the result is `false`, skip the rule. A skipped rule neither changes the
-   record nor produces a lineage information.
+   record nor produces lineage information.
 2. Value: Determine the value according to the value source:
    - `value`: the literal.
    - `from` or `fromItem`: the result of the selector. See [Handling of selector results](#handling-of-selector-results).
@@ -469,7 +469,7 @@ A rule with a missing value behaves as follows:
 1. When the rule has a `default` modifier, the default is the value. The default replaces the missing value only. It
    never replaces a selected `null`, `false`, `0`, an empty string, an empty array, or an empty object.
 2. Otherwise, when the rule has a `required: true` modifier, the evaluation fails with a corresponding diagnostic.
-3. Otherwise, when the rule has a `required: false` modifier, the exeuction engine skips the rule.
+3. Otherwise, when the rule has a `required: false` modifier, the execution engine skips the rule.
 4. Otherwise, the `onMissing` member of the program decides. The value `error` fails the evaluation with a corresponding
    diagnostic. The value `skip` skips the rule. A skipped rule neither changes the record nor produces lineage
    information.
@@ -539,7 +539,7 @@ that uses any other syntax with a corresponding diagnostic.
 ### Accepted syntax
 
 A selector starts with the root identifier `$`. It is followed by zero or more segments. A segment is one of the
-following forms. Each form uses the production of [RFC9535](https://www.rfc-editor.org/info/rfc9535) that the table
+following forms. Each form uses the production of [RFC 9535](https://www.rfc-editor.org/info/rfc9535) that the table
 names.
 
 | Form | Example | RFC 9535 production |
