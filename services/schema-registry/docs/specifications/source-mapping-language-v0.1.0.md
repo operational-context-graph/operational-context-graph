@@ -145,19 +145,21 @@ this document recommends the extension `.cel` for all condition programs.
 
 ### Language version
 
-The language version follows semantic versioning:
+The language version follows [semantic versioning](https://semver.org/), with one deviation. The rules below apply to
+every version, including versions with `MAJOR` version `0`.
 
 - A `PATCH` increment clarifies the specification. It does not change the behavior of any conforming program.
 - A `MINOR` increment adds optional members, CEL constructs, or other features. Every conforming program of an earlier
   `MINOR` version of the same `MAJOR` version keeps its behavior.
-- A `MAJOR` increment can change or remove behavior.
+- A `MAJOR` increment can change or remove behavior. The step from `0.MINOR.PATCH` to `1.0.0` is a `MAJOR` increment.
 
 A transformation program declares its language version in the `version` member. The value MUST equal
 `engine.languageVersion` of the descriptor that references the program. A condition program has no version member and
 uses `engine.languageVersion`.
 
 An execution engine MUST reject a program whose language version it does not support. An engine that supports version
-`1.MINOR.0` MUST evaluate every program of the versions `1.0.0` through `1.MINOR.*` with the semantics of that version.
+`MAJOR.MINOR.0` MUST evaluate every program of the versions `MAJOR.0.0` through `MAJOR.MINOR.*` with the semantics of
+that version. For example, an engine that supports `0.2.0` evaluates programs of the versions `0.1.*` and `0.2.*`.
 A program MUST NOT use a feature that a later version introduces. A conforming engine rejects such a program.
 
 ### Execution profile identifier
