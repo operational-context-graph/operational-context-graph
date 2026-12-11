@@ -392,8 +392,20 @@ An execution engine evaluates a source mapping for one source record in these st
 1. Evaluate the condition program when the descriptor defines one. When the result is `false`, stop. The source mapping
    produces no records.
 2. Evaluate each transformation program of the descriptor independently against the same source record.
+3. Return the records of all transformation programs. The records of the first transformation program in descriptor
+   order come first. Within one transformation program, the records keep the order that the program defines.
 
 Transformation programs do not share state. They cannot read the output of another transformation program.
+
+The evaluation of a source mapping is all-or-nothing. When the condition program or any transformation program fails,
+the evaluation of the source mapping fails with one diagnostic and produces no records, even when other transformation
+programs succeeded. A source mapping can produce records that refer to each other, for example an entity and its edges.
+A partial result could leave edges without their entities.
+
+The first failure in evaluation order determines the diagnostic. The evaluation order is the condition program first,
+then the transformation programs in descriptor order. An execution engine MAY evaluate transformation programs in
+parallel or in a different order. The result and the diagnostic MUST be the same as for the sequential evaluation in
+descriptor order.
 
 ### Evaluation of a transformation program
 
