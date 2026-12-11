@@ -843,8 +843,8 @@ The transformation program `example-cmdb-device-transformation.json`:
 
 ```json
 {
-  "$schema": "https://schemas.example.org/ocg/ocg-source-mapping-dsl-1.0.json",
-  "version": "1.0.0",
+  "$schema": "https://operational-context-graph.dev/schemas/source-mapping-language-0.1.0.json",
+  "version": "0.1.0",
   "onMissing": "error",
   "onConversionError": "error",
   "rules": [
