@@ -72,6 +72,8 @@
       "not": {
         "anyOf": [
           {"required": ["default", "collect"]},
+          {"required": ["required", "default"], "properties": {"required": {"const": true}}},
+          {"required": ["required", "collect"], "properties": {"required": {"const": true}}},
           {"required": ["transform", "transformChain"]}
         ]
       }

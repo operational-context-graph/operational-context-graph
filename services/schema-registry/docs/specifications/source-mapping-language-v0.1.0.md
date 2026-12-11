@@ -332,12 +332,19 @@ The remaining members modify the rule. The following table shows which modifiers
 | --- | --- | --- | --- |
 | `when` | Allowed | Allowed | Allowed |
 | `transform`, `transformChain` | Allowed | Allowed | Allowed |
-| `required` | Not allowed | Allowed | Not allowed |
-| `default` | Not allowed | Allowed, except with `collect` | Not allowed |
-| `collect` | Not allowed | Allowed, except with `default` | Not allowed |
+| `required` | Not allowed | Allowed. `true` is not allowed with `default` or `collect`. | Not allowed |
+| `default` | Not allowed | Allowed, except with `collect` and with `required: true` | Not allowed |
+| `collect` | Not allowed | Allowed, except with `default` and with `required: true` | Not allowed |
 | `copy` | Not allowed | Allowed | Not allowed |
 
 A rule MUST NOT contain both `transform` and `transformChain`.
+
+A rule MUST NOT contain `"required": true` together with `default`. A default replaces a missing value, so the rule
+could never fail. A rule MUST NOT contain `"required": true` together with `collect`. A rule with `collect` never has
+a missing value, because it assigns an empty array when the selector selects nothing, so the rule could never fail.
+A rule can contain `"required": false` together with `default` or `collect`. The `required` member has no effect then.
+An execution engine MUST reject a rule that violates one of these constraints at compilation with a corresponding
+diagnostic.
 
 A rule that uses `fromItem` is valid only in a program that has a `forEach` member.
 
