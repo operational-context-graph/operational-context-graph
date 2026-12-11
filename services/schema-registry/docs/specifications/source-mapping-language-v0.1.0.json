@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://operational-context-graph.dev/schemas/source-mapping-language-0.1.0.json",
+  "title": "Operational Context Graph (OCG) source mapping language v0.1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "rules"],
+  "properties": {
+    "$schema": {"type": "string"},
+    "version": {"const": "0.1.0"},
+    "onMissing": {"enum": ["error", "skip"]},
+    "onConversionError": {"const": "error"},
+    "forEach": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from"],
+      "properties": {
+        "from": {"type": "string", "pattern": "^\\$"},
+        "when": {"type": "string", "minLength": 1}
+      }
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/rule"}
+    }
+  },
+  "$defs": {
+    "transformStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9]*([-_][a-z0-9]+)*$"},
+        "args": {"type": "object"}
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target"],
+      "properties": {
+        "target": {"type": "string", "pattern": "^/"},
+        "value": true,
+        "from": {"type": "string", "pattern": "^\\$"},
+        "fromItem": {"type": "string", "pattern": "^\\$"},
+        "cel": {"type": "string", "minLength": 1},
+        "when": {"type": "string", "minLength": 1},
+        "required": {"type": "boolean"},
+        "default": true,
+        "collect": {"type": "boolean"},
+        "copy": {"const": "deep"},
+        "transform": {"$ref": "#/$defs/transformStep"},
+        "transformChain": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/transformStep"}
+        }
+      },
+      "oneOf": [
+        {"required": ["value"]},
+        {"required": ["from"]},
+        {"required": ["fromItem"]},
+        {"required": ["cel"]}
+      ],
+      "dependentSchemas": {
+        "required": {"anyOf": [{"required": ["from"]}, {"required": ["fromItem"]}]},
+        "default": {"anyOf": [{"required": ["from"]}, {"required": ["fromItem"]}]},
+        "collect": {"anyOf": [{"required": ["from"]}, {"required": ["fromItem"]}]},
+        "copy": {"anyOf": [{"required": ["from"]}, {"required": ["fromItem"]}]}
+      },
+      "not": {
+        "anyOf": [
+          {"required": ["default", "collect"]},
+          {"required": ["transform", "transformChain"]}
+        ]
+      }
+    }
+  }
+}
