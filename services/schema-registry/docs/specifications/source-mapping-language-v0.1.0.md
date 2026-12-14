@@ -35,6 +35,7 @@ corresponding diagnostic and produces the results this document defines for ever
 | Expression | A Common Expression Language (CEL) expression that computes a value or a boolean. |
 | Transform step | A call of a function that the execution profile defines. |
 | Execution profile | A named and immutable definition of the built-in functions that programs can call. |
+| Whitespace | A space (`U+0020`), a horizontal tab (`U+0009`), a line feed (`U+000A`), or a carriage return (`U+000D`). These are the whitespace characters of JSON text in RFC 8259 and the blank space of RFC 9535. The Unicode `White_Space` property is broader. Only the function `trim()` uses it. |
 
 ## Language overview
 
@@ -538,8 +539,15 @@ names.
 | Index | `[0]`, `[12]` | [`index-selector`](https://www.rfc-editor.org/info/rfc9535/#name-syntax-5) with a non-negative integer |
 | Wildcard | `[*]`, `.*` | [`wildcard-selector`](https://www.rfc-editor.org/info/rfc9535/#name-collected-abnf-grammars) |
 
-A selector MUST NOT contain blank space outside of a quoted name. RFC 9535 allows blank space between some tokens. This
-language does not.
+A selector MUST NOT contain whitespace outside of a quoted name. RFC 9535 allows whitespace between segments, for example
+`$ .a`, and inside the brackets of a segment, for example `$[ 0 ]` and `$[ 'a' ]`. It does not allow whitespace before
+`$` or after the last segment. This language allows whitespace in none of these positions, so each selector has exactly
+one text form. The selector `$.a` is valid, and `$ .a`, `$[ 0 ]`, and `$[ 'a' ]` are not. An engine MUST fail compilation
+of a selector with whitespace outside of a quoted name.
+
+A space inside a quoted name is part of the name, for example `$['device type']`. A tab, a line feed, and a carriage
+return are control characters. RFC 9535 does not allow them unescaped in a quoted name, so a selector writes them as
+`\t`, `\n`, and `\r`.
 
 A bracketed segment contains exactly one selector. The language rejects:
 
@@ -679,7 +687,7 @@ includes `null`. Strings are sequences of Unicode scalar values.
 | `string(x)` | `x` is an `int`, a `bool`, or a `string` | For an `int`, its base 10 representation. A negative number starts with `-`. The result has no `+` sign and no leading zero. For a `bool`, `"true"` or `"false"`. For a `string`, the same string. |
 | `s.lowerAscii()` | none | A copy of `s`. The letters `A` to `Z` become `a` to `z`. All other characters stay the same. |
 | `s.upperAscii()` | none | A copy of `s`. The letters `a` to `z` become `A` to `Z`. All other characters stay the same. |
-| `s.trim()` | none | A copy of `s` without the leading and trailing characters that have the Unicode `White_Space` property. The zero-width space U+200B does not have it. |
+| `s.trim()` | none | A copy of `s` without the leading and trailing characters that have the Unicode `White_Space` property. This set is broader than [whitespace](#terms). The zero-width space `U+200B` does not have the property. |
 | `s.replace(old, new)` | `old` and `new` are strings. `old` MUST NOT be empty. | A copy of `s` where each non-overlapping occurrence of `old` is replaced with `new`. The search runs from left to right. `new` can be empty. |
 | `s.split(sep)` | `sep` is a string. `sep` MUST NOT be empty. | A list of the substrings of `s` between the occurrences of `sep`, in order. Adjacent separators produce empty strings. A string without `sep` produces a list with one element, the string itself. |
 
