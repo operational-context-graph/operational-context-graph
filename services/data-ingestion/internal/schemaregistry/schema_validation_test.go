@@ -33,6 +33,10 @@ func TestSchemaValidation(t *testing.T) {
 		{"canonical_relation", "0.1.0", "canonical_relation_resides_in.json"},
 		{"canonical_relation", "0.1.0", "canonical_relation_hosts.json"},
 		{"canonical_octobus_logs", "0.1.0", "canonical_octobus_logs.json"},
+		// Greenhouse Cluster
+		{"greenhouse.Cluster", "0.1.0", "greenhouse_cluster.json"},
+		{"canonical_greenhouse_cluster", "0.1.0", "canonical_greenhouse_cluster.json"},
+		{"canonical_relation", "0.1.0", "canonical_relation_runs_on.json"},
 	}
 
 	ctx := context.Background()
