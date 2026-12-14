@@ -8,7 +8,7 @@ Defines the behavior of `ci.yml` on every push to `main`: running the full test 
 
 ### Requirement: Full CI suite runs on every main push
 
-The CI pipeline SHALL run lint, build, unit tests, Helm lint, and workspace-sync checks on every push to `main`, regardless of whether the push originates from a release branch merge or a regular feature/fix merge.
+The CI pipeline SHALL run lint, build, unit tests, Helm lint, and per-module Go tidy checks on every push to `main`, regardless of whether the push originates from a release branch merge or a regular feature/fix merge.
 
 #### Scenario: All checks pass on a regular main push
 - **WHEN** a non-release branch is merged to `main` and all CI jobs succeed

@@ -14,7 +14,7 @@ TARGET_DIR = services/$(TARGET)
 
 .PHONY: init build build-all run \
         vet vet-all test test-all test-coverage test-coverage-all lint lint-all tidy tidy-all tidy-check-all mocks \
-        go-modules-json workspace-sync-check \
+        go-modules-json \
         proto-lint proto-format proto-generate \
         lint-sh \
         docker-build docker-build-all \
@@ -143,22 +143,12 @@ go-modules-json: require-targets
 # Fails if any module is out of sync; run make tidy-all to fix.
 tidy-check-all: require-targets
 	cd gen/go && go mod tidy && git diff --exit-code go.mod go.sum
-	@for s in $(TARGETS); do \
+	@failed=0; \
+	for s in $(TARGETS); do \
 		echo "==> tidy-check $$s"; \
-		cd $(CURDIR)/services/$$s && go mod tidy && git diff --exit-code go.mod go.sum; \
-	done
-
-# Check that the Go workspace is in sync with all module go.mod files.
-# Fails if go work sync would change go.work, go.mod, or go.sum in any module.
-# Run "go work sync" locally and commit the resulting changes to fix.
-workspace-sync-check: require-targets
-	go work sync
-	git diff --exit-code go.work
-	@for s in $(TARGETS); do \
-		echo "==> workspace-sync-check $$s"; \
-		git diff --exit-code services/$$s/go.mod services/$$s/go.sum; \
-	done
-	git diff --exit-code gen/go/go.mod gen/go/go.sum
+		( cd $(CURDIR)/services/$$s && go mod tidy && git diff --exit-code go.mod go.sum ) || failed=1; \
+	done; \
+	exit $$failed
 
 # =============================================================================
 # Protobuf
