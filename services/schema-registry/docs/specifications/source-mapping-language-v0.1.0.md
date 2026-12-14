@@ -567,12 +567,30 @@ The selection follows [RFC 9535, section 2](https://www.rfc-editor.org/info/rfc9
   nothing otherwise.
 - An index selector selects the element only when the value is an array and has this index. It selects nothing otherwise.
 - A wildcard selects all elements of an array in index order. It selects all members of an object in ascending order of
-  their names. The names are compared by Unicode scalar value. RFC 9535 leaves the order of object members unspecified.
-  The language defines the order so that arrays that a rule collects have a deterministic order.
+  their names. RFC 9535 leaves the order of object members unspecified. The source mapping language defines the order so
+  that arrays that a rule collects have a deterministic order. See [Order of object members](#order-of-object-members).
 - A selected `null` is a value. A selector that finds no member, no element, or no match selects nothing.
 - A selector never fails at evaluation time. A selector that does not apply to the type of a value selects nothing.
 
 The selected values form the list of inputs that [Handling of selector results](#handling-of-selector-results) describes.
+
+### Order of object members
+
+A wildcard orders the members of an object by comparing their names as sequences of Unicode scalar values. The execution
+engine compares the names from left to right. The first scalar value that differs decides. When one name is a prefix of
+another, the shorter name comes first. This order is the same as the order of the UTF-8 encoding of the names, and it is
+the order that the `<` operator uses for strings in expressions. The comparison uses no locale, no Unicode
+normalization, and no case folding.
+
+This order is not the order of UTF-16 code units that [RFC 8785](https://www.rfc-editor.org/info/rfc8785) uses to sort
+property names. The two orders differ when a name contains a character above U+FFFF. For example, U+FF5E is before
+U+1F600 in this language, because `0xFF5E < 0x1F600`. In UTF-16 code unit order, U+1F600 is before U+FF5E, because its
+first code unit `0xD83D` is less than `0xFF5E`.
+
+The source mapping language chooses scalar value order because its data model defines a string as a sequence of Unicode
+scalar values. This order also agrees with the order of strings in CEL. An execution engine whose strings use UTF-16
+code units, for example an engine written in Java or JavaScript, MUST NOT use the built-in comparison of its string type
+for this order.
 
 ## Expressions
 
