@@ -169,6 +169,31 @@ The execution profile identifier is an opaque string. The language does not inte
 definition that never changes. A change of any function behavior creates a new identifier. An engine that does not
 implement the requested profile MUST reject the programs. It MUST NOT use a different profile instead.
 
+### Media types
+
+The descriptor requires every program resource to declare a media type. The source mapping language defines one media
+type for each of its two syntaxes:
+
+| Syntax | Media type | Content |
+| --- | --- | --- |
+| JSON | `application/vnd.apeiro.ocg.sml.v1+json` | A JSON document as [Text rules](#text-rules) defines. Every transformation program has this syntax. |
+| CEL text | `text/vnd.apeiro.ocg.cel.v1` | One CEL expression as text as [Condition program](#condition-program) defines. Every condition program has this syntax. |
+
+The resource of a program in JSON syntax SHOULD declare the first media type. The resource of a program in CEL text
+syntax SHOULD declare the second media type. The suffix `+json` lets generic tools recognize the first as JSON. The
+content of a CEL text program is always UTF-8. Its media type SHOULD NOT have a `charset` parameter. When it has one,
+the value MUST be `utf-8`.
+
+The media type is metadata of the resource, not part of the program. It does not say whether a resource is a condition
+program or a transformation program. The position of the program in the descriptor says that. The `engine` object selects
+the language, its version, and the meaning of the CEL variables, as the descriptor specification defines. An execution
+engine MUST NOT use the media type to select the language, the language version, or the kind of program. An engine MUST
+NOT reject a program only because its resource declares a different media type.
+
+The `v1` in these names is the generation of the media type family. It is not the language version. The language version
+is in the `engine` object and in the `version` member of a transformation program. The media types are in the vendor
+tree. This document does not register them with IANA.
+
 ## Data model
 
 All inputs and outputs of the language are JSON values as defined in [RFC 8259](https://www.rfc-editor.org/info/rfc8259).
