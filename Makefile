@@ -143,10 +143,12 @@ go-modules-json: require-targets
 # Fails if any module is out of sync; run make tidy-all to fix.
 tidy-check-all: require-targets
 	cd gen/go && go mod tidy && git diff --exit-code go.mod go.sum
-	@for s in $(TARGETS); do \
+	@failed=0; \
+	for s in $(TARGETS); do \
 		echo "==> tidy-check $$s"; \
-		cd $(CURDIR)/services/$$s && go mod tidy && git diff --exit-code go.mod go.sum; \
-	done
+		( cd $(CURDIR)/services/$$s && go mod tidy && git diff --exit-code go.mod go.sum ) || failed=1; \
+	done; \
+	exit $$failed
 
 # Check that the Go workspace is in sync with all module go.mod files.
 # Fails if go work sync would change go.work, go.mod, or go.sum in any module.
