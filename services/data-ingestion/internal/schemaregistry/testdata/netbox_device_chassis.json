@@ -1,0 +1,185 @@
+{
+  "id": 41821,
+  "url": "https://netbox.example.com/api/dcim/devices/41821/",
+  "display_url": "https://netbox.example.com/dcim/devices/41821/",
+  "display": "lb-001 (00000000)",
+  "name": "lb-001",
+  "device_type": {
+    "id": 247,
+    "url": "https://netbox.example.com/api/dcim/device-types/247/",
+    "display": "F5-R5900",
+    "manufacturer": {
+      "id": 14,
+      "url": "https://netbox.example.com/api/dcim/manufacturers/14/",
+      "display": "F5",
+      "name": "F5",
+      "slug": "f5",
+      "description": ""
+    },
+    "model": "F5-R5900",
+    "slug": "f5-r5900",
+    "description": ""
+  },
+  "role": {
+    "id": 12,
+    "url": "https://netbox.example.com/api/dcim/device-roles/12/",
+    "display": "Loadbalancer",
+    "name": "Loadbalancer",
+    "slug": "loadbalancer",
+    "description": ""
+  },
+  "tenant": {
+    "id": 1,
+    "url": "https://netbox.example.com/api/tenancy/tenants/1/",
+    "display": "Example Tenant",
+    "name": "Example Tenant",
+    "slug": "example-tenant",
+    "description": "Example tenant description"
+  },
+  "platform": {
+    "id": 37,
+    "url": "https://netbox.example.com/api/dcim/platforms/37/",
+    "display": "F5OS",
+    "name": "F5OS",
+    "slug": "f5os",
+    "description": ""
+  },
+  "serial": "serial-0001",
+  "asset_tag": "00000000",
+  "site": {
+    "id": 13,
+    "url": "https://netbox.example.com/api/dcim/sites/13/",
+    "display": "SITE-A",
+    "name": "SITE-A",
+    "slug": "site-a",
+    "description": ""
+  },
+  "location": {
+    "id": 63,
+    "url": "https://netbox.example.com/api/dcim/locations/63/",
+    "display": "Cage 1",
+    "name": "Cage 1",
+    "slug": "cage-1",
+    "description": "",
+    "rack_count": 0,
+    "_depth": 1
+  },
+  "rack": {
+    "id": 1328,
+    "url": "https://netbox.example.com/api/dcim/racks/1328/",
+    "display": "RACK-01 (Region 1-Cage 1)",
+    "name": "RACK-01",
+    "description": "Example pod"
+  },
+  "position": 28.0,
+  "face": {
+    "value": "front",
+    "label": "Front"
+  },
+  "latitude": null,
+  "longitude": null,
+  "parent_device": null,
+  "status": {
+    "value": "active",
+    "label": "Active"
+  },
+  "airflow": {
+    "value": "front-to-rear",
+    "label": "Front to rear"
+  },
+  "primary_ip": {
+    "id": 37531,
+    "url": "https://netbox.example.com/api/ipam/ip-addresses/37531/",
+    "display": "192.0.2.132/25",
+    "family": {
+      "value": 4,
+      "label": "IPv4"
+    },
+    "address": "192.0.2.132/25",
+    "description": "lb-001"
+  },
+  "primary_ip4": {
+    "id": 37531,
+    "url": "https://netbox.example.com/api/ipam/ip-addresses/37531/",
+    "display": "192.0.2.132/25",
+    "family": {
+      "value": 4,
+      "label": "IPv4"
+    },
+    "address": "192.0.2.132/25",
+    "description": "lb-001"
+  },
+  "primary_ip6": null,
+  "oob_ip": null,
+  "cluster": null,
+  "virtual_chassis": null,
+  "vc_position": null,
+  "vc_priority": null,
+  "description": "",
+  "comments": "SQ: 0000000",
+  "config_template": null,
+  "config_context": {
+    "compute": {
+      "ad_path": "/Example/Resources/R1",
+      "advanced_settings": {
+        "Config.HostAgent.plugins.hostsvc.esxAdminsGroup": "EXAMPLE_ESX_ADMINS"
+      },
+      "vcenter_backup_schedule": {
+        "days": [],
+        "hour": 15,
+        "name": "default",
+        "parts": ["common"],
+        "minute": 0,
+        "enabled": true,
+        "schedule_name": "default",
+        "retention_policy": 1
+      }
+    },
+    "nw-monitoring": {
+      "snmp-profile": "snmp_v3_profile_0"
+    }
+  },
+  "local_context_data": {
+    "nw-monitoring": {
+      "snmp-profile": "snmp_v3_profile_0"
+    }
+  },
+  "tags": [
+    {
+      "id": 68,
+      "url": "https://netbox.example.com/api/extras/tags/68/",
+      "display_url": "https://netbox.example.com/extras/tags/68/",
+      "display": "EXAMPLE-HOST-GROUP",
+      "name": "EXAMPLE-HOST-GROUP",
+      "slug": "example-host-group",
+      "color": "aa1409"
+    },
+    {
+      "id": 1048,
+      "url": "https://netbox.example.com/api/extras/tags/1048/",
+      "display_url": "https://netbox.example.com/extras/tags/1048/",
+      "display": "EXAMPLE-OPS-AREA",
+      "name": "EXAMPLE-OPS-AREA",
+      "slug": "example-ops-area",
+      "color": "607d8b"
+    }
+  ],
+  "custom_fields": {
+    "CCIR_ID": "00000000000000000000",
+    "DC Label": null,
+    "SalesQuotation": null,
+    "DCAM_UID": null
+  },
+  "created": "2024-10-21T12:24:58.763974Z",
+  "last_updated": "2025-09-19T20:08:01.774850Z",
+  "console_port_count": 1,
+  "console_server_port_count": 0,
+  "power_port_count": 2,
+  "power_outlet_count": 0,
+  "interface_count": 12,
+  "front_port_count": 0,
+  "rear_port_count": 0,
+  "device_bay_count": 4,
+  "module_bay_count": 0,
+  "inventory_item_count": 0
+}
