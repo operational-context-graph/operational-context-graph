@@ -46,3 +46,24 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Doris password and user, shared by the migrate init container and the main
+container. Kubernetes expands $(VAR) only for variables defined earlier in the
+same env list, so include this block before any variable that references it.
+The password comes from the pre-existing Secret; it is never a Helm value.
+*/}}
+{{- define "telemetry-store.dorisCredentialEnv" -}}
+- name: DORIS_USER
+  value: {{ required "telemetry-store.doris.user is required" .Values.doris.user | quote }}
+- name: DORIS_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ required "telemetry-store.doris.passwordSecret.name is required" .Values.doris.passwordSecret.name | quote }}
+      key: {{ required "telemetry-store.doris.passwordSecret.key is required" .Values.doris.passwordSecret.key | quote }}
+{{- end -}}
+
+{{/* MySQL-protocol DSN built from the DORIS_USER and DORIS_PASSWORD env vars. */}}
+{{- define "telemetry-store.dorisDSN" -}}
+$(DORIS_USER):$(DORIS_PASSWORD)@tcp({{ required "telemetry-store.doris.feServiceHost is required" .Values.doris.feServiceHost }}:{{ .Values.doris.feServicePort }})/
+{{- end -}}

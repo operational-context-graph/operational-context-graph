@@ -1,0 +1,96 @@
+{{- if .Values.doris.enabled -}}
+{{- /*
+Regular release resource, not a Helm hook. Helm --wait waits for Jobs to finish
+and for Deployments to become ready in the same pass, so the Job and the
+service init containers converge together. A post-install hook would deadlock
+with --wait: Helm waits for the Deployments before it runs post hooks, and the
+Deployments need this Job. The revision suffix gives each install and upgrade a
+fresh Job, because a Job pod template cannot change after creation. Helm
+removes the previous revision's Job on upgrade.
+*/ -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-doris-init-{{ .Release.Revision }}
+  labels:
+    app.kubernetes.io/name: doris-init
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  backoffLimit: 5
+  activeDeadlineSeconds: 900
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: init
+          image: mysql:8.0
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+
+              # Passwords go to mysql through MYSQL_PWD or stdin, never the command line, and into
+              # SQL literals only after escaping backslashes and single quotes.
+              mysql_nopw() { env -u MYSQL_PWD mysql -h "$FE_HOST" -P "$FE_PORT" -u root --connect-timeout=5 "$@"; }
+              mysql_pw() { MYSQL_PWD="$ADMIN_PASSWORD" mysql -h "$FE_HOST" -P "$FE_PORT" -u root --connect-timeout=5 "$@"; }
+              sql_escape() {
+                local s=$1
+                s=${s//\\/\\\\}
+                s=${s//\'/\\\'}
+                printf '%s' "$s"
+              }
+
+              # SHOW FRONTENDS succeeds as soon as FE is queryable, without requiring a BE.
+              until mysql_nopw -e "SHOW FRONTENDS" >/dev/null 2>&1 || \
+                    mysql_pw   -e "SHOW FRONTENDS" >/dev/null 2>&1; do
+                echo "waiting for Doris FE..."; sleep 5
+              done
+
+              # Set root password if not already set (idempotent: try no-pw first, fall back to pw).
+              if mysql_nopw -e "SELECT 1" >/dev/null 2>&1; then
+                ROOT_PW=$(sql_escape "$ADMIN_PASSWORD")
+                printf '%s\n' "SET PASSWORD FOR 'root'@'%' = PASSWORD('${ROOT_PW}');" | mysql_nopw
+                printf '%s\n' "SET PASSWORD FOR 'root'@'127.0.0.1' = PASSWORD('${ROOT_PW}');" | mysql_nopw 2>/dev/null || true
+              fi
+
+              {{- range .Values.doris.init.databases }}
+              {{- $db := required "doris.init.databases[].name is required" .name | printf "%s" }}
+              {{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_]*$" $db) }}{{ fail (printf "doris.init.databases[].name %q is not a valid identifier" $db) }}{{- end }}
+              mysql_pw -e "CREATE DATABASE IF NOT EXISTS {{ $db }};"
+              {{- end }}
+
+              {{- $seen := dict }}
+              {{- range .Values.doris.init.users }}
+              {{- $name := required "doris.init.users[].name is required" .name | printf "%s" }}
+              {{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_-]*$" $name) }}{{ fail (printf "doris.init.users[].name %q is not a valid identifier" $name) }}{{- end }}
+              {{- $pwenv := printf "PW_%s" ($name | replace "-" "_" | upper) }}
+              {{- if hasKey $seen $pwenv }}{{ fail (printf "doris.init.users[] names %q and %q map to the same password variable %s" (get $seen $pwenv) $name $pwenv) }}{{- end }}
+              {{- $_ := set $seen $pwenv $name }}
+              USER_PW=$(sql_escape "$(printenv {{ $pwenv }})")
+              printf '%s\n' "CREATE USER IF NOT EXISTS '{{ $name }}'@'%' IDENTIFIED BY '${USER_PW}';" | mysql_pw
+              {{- range .databases }}
+              {{- $udb := . | printf "%s" }}
+              {{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_]*$" $udb) }}{{ fail (printf "doris.init.users[].databases[] %q is not a valid identifier" $udb) }}{{- end }}
+              mysql_pw -e "GRANT ALL ON {{ $udb }}.* TO '{{ $name }}'@'%';"
+              {{- end }}
+              {{- end }}
+          env:
+            - name: FE_HOST
+              value: {{ required "doris.init.feServiceHost is required" .Values.doris.init.feServiceHost | quote }}
+            - name: FE_PORT
+              value: {{ .Values.doris.init.feServicePort | quote }}
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "doris.init.adminSecret is required" .Values.doris.init.adminSecret }}
+                  key: password
+            {{- range .Values.doris.init.users }}
+            {{- $name := required "doris.init.users[].name is required" .name | printf "%s" }}
+            - name: PW_{{ $name | replace "-" "_" | upper }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required (printf "doris.init.users[%s].passwordSecret is required" $name) .passwordSecret }}
+                  key: password
+            {{- end }}
+{{- end }}

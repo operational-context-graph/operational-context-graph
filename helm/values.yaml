@@ -23,6 +23,27 @@ postgresql:
     limits:
       cpu: "1"
       memory: 1Gi
+  init:
+    # Name of the pre-existing Secret with keys "username" and "password" for the
+    # PostgreSQL bootstrap owner (the same secret referenced by database.userSecret).
+    # Used by the postgresql-init Job to create additional application users.
+    # Must be provided — no default.
+    adminSecret: ""
+    # PostgreSQL RW service — CloudNativePG names it <release>-postgresql-rw.
+    host: ocg-postgresql-rw
+    port: 5432
+    sslmode: require
+    databases:
+      - name: ocg
+    # Application users to create and grant access to the listed databases.
+    # Each entry references a pre-existing Secret with key "password".
+    users:
+      - name: ocg_inventory
+        passwordSecret: ""
+        databases: [ocg]
+      - name: ocg_ingestion
+        passwordSecret: ""
+        databases: [ocg]
 
 pgadmin:
   enabled: false
@@ -39,7 +60,6 @@ data-ingestion:
   replicaCount: 1
   image:
     repository: ghcr.io/operational-context-graph/data-ingestion
-    tag: "0.0.1"
     pullPolicy: IfNotPresent
   service:
     type: ClusterIP
@@ -49,11 +69,12 @@ data-ingestion:
     host: ocg-postgresql-rw
     port: 5432
     name: ocg
-    user: ocg
+    # Per-service user created by the postgresql-init Job (postgresql.init.users).
+    user: ocg_ingestion
     sslmode: disable
     maxconns: 10
     passwordSecret:
-      name: postgres-secret
+      name: postgres-ingestion-secret
       key: password
   telemetryStore:
     baseURL: "http://ocg-telemetry-store:8080"
@@ -63,6 +84,14 @@ data-ingestion:
 telemetry-store:
   enabled: true
   replicaCount: 3
+  doris:
+    # Must match doris.init.users[].name below.
+    user: ocg_telemetry
+    # Pre-existing Secret with key "password". Use the same Secret as the matching
+    # doris.init.users[].passwordSecret. Must be provided — no default.
+    passwordSecret:
+      name: ""
+      key: password
   env:
     # Set to "1" for a single-BE dev cluster.
     DORIS_REPLICATION_NUM: "3"
@@ -74,11 +103,12 @@ inventory-store:
     host: ocg-postgresql-rw
     port: 5432
     name: ocg
-    user: ocg
+    # Per-service user created by the postgresql-init Job (postgresql.init.users).
+    user: ocg_inventory
     sslmode: require
     maxconns: 25
     passwordSecret:
-      name: postgres-secret
+      name: postgres-inventory-secret
       key: password
 
 doris:
@@ -117,6 +147,10 @@ doris:
   beSpec:
     replicas: 1
     image: apache/doris:be-4.1.4@sha256:08c139f3d0ec45090a5214fd76f19f84b871d05f1a2db83b5e35a85c193617b2
+    # Set to true on environments where the host kernel already has vm.max_map_count
+    # set to 2000000, e.g. a kind cluster where the node was pre-configured.
+    # Skips the privileged sysctl init container injected by the Doris operator.
+    skipDefaultSystemInit: false
     requests:
       cpu: "4"
       memory: 8Gi
@@ -141,11 +175,25 @@ doris:
             requests:
               storage: 5Gi
 
+  init:
+    # Name of the pre-existing Secret with key "password" for the Doris root user.
+    # Must be provided — no default.
+    adminSecret: ""
+    feServiceHost: ocg-doris-fe-service
+    feServicePort: 9030
+    databases:
+      - name: ocg
+    # Application users to create and grant access to the listed databases.
+    # Each entry references a pre-existing Secret with key "password".
+    users:
+      - name: ocg_telemetry
+        passwordSecret: ""
+        databases: [ocg]
+
 inventory-connector:
   enabled: true
   image:
     repository: ghcr.io/operational-context-graph/inventory-connector
-    tag: "0.0.1"
     pullPolicy: IfNotPresent
   netbox:
     # Required baseUrl: no default. Must be provided per environment or templating.

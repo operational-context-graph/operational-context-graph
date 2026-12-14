@@ -1,0 +1,103 @@
+{{- if .Values.postgresql.enabled -}}
+{{- /*
+Regular release resource, not a Helm hook. Helm --wait waits for Jobs to finish
+and for Deployments to become ready in the same pass, so the Job and the
+service init containers converge together. A post-install hook would deadlock
+with --wait: Helm waits for the Deployments before it runs post hooks, and the
+Deployments need this Job. The revision suffix gives each install and upgrade a
+fresh Job, because a Job pod template cannot change after creation. Helm
+removes the previous revision's Job on upgrade.
+*/ -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-postgresql-init-{{ .Release.Revision }}
+  labels:
+    app.kubernetes.io/name: postgresql-init
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 900
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+      containers:
+        - name: init
+          image: {{ .Values.postgresql.image.repository }}:{{ .Values.postgresql.image.tag }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+
+              until pg_isready -h "$PG_HOST" -p "$PG_PORT" -U "$ADMIN_USER"; do
+                echo "waiting for PostgreSQL..."; sleep 3
+              done
+
+              export PGPASSWORD="$ADMIN_PASSWORD"
+              DSN="host=$PG_HOST port=$PG_PORT dbname=$ADMIN_DB user=$ADMIN_USER sslmode=$PG_SSLMODE"
+
+              # Identifiers and passwords reach SQL only as psql variables, quoted by
+              # format() with %I (identifier) and %L (literal). Passwords are read from the
+              # environment inside psql, so they never appear in shell strings or arguments.
+              {{- range .Values.postgresql.init.databases }}
+              {{- $db := required "postgresql.init.databases[].name is required" .name | printf "%s" }}
+              {{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_-]*$" $db) }}{{ fail (printf "postgresql.init.databases[].name %q is not a valid identifier" $db) }}{{- end }}
+              psql "$DSN" -v ON_ERROR_STOP=1 -v dbname='{{ $db }}' <<'SQL'
+              SELECT format('CREATE DATABASE %I', :'dbname') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'dbname') \gexec
+              SQL
+              {{- end }}
+
+              {{- $seen := dict }}
+              {{- range .Values.postgresql.init.users }}
+              {{- $name := required "postgresql.init.users[].name is required" .name | printf "%s" }}
+              {{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_-]*$" $name) }}{{ fail (printf "postgresql.init.users[].name %q is not a valid identifier" $name) }}{{- end }}
+              {{- $pwenv := printf "PW_%s" ($name | replace "-" "_" | upper) }}
+              {{- if hasKey $seen $pwenv }}{{ fail (printf "postgresql.init.users[] names %q and %q map to the same password variable %s" (get $seen $pwenv) $name $pwenv) }}{{- end }}
+              {{- $_ := set $seen $pwenv $name }}
+              psql "$DSN" -v ON_ERROR_STOP=1 -v uname='{{ $name }}' <<'SQL'
+              \set pw `printenv {{ $pwenv }}`
+              SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'uname', :'pw') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'uname') \gexec
+              SQL
+              {{- range .databases }}
+              {{- $udb := . | printf "%s" }}
+              {{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_-]*$" $udb) }}{{ fail (printf "postgresql.init.users[].databases[] %q is not a valid identifier" $udb) }}{{- end }}
+              psql "$DSN" -v ON_ERROR_STOP=1 -v uname='{{ $name }}' -v dbname='{{ $udb }}' <<'SQL'
+              SELECT format('GRANT ALL PRIVILEGES ON DATABASE %I TO %I', :'dbname', :'uname') \gexec
+              SQL
+              psql "host=$PG_HOST port=$PG_PORT dbname={{ $udb }} user=$ADMIN_USER sslmode=$PG_SSLMODE" -v ON_ERROR_STOP=1 -v uname='{{ $name }}' <<'SQL'
+              SELECT format('GRANT ALL ON SCHEMA public TO %I', :'uname') \gexec
+              SQL
+              {{- end }}
+              {{- end }}
+          env:
+            - name: PG_HOST
+              value: {{ required "postgresql.init.host is required" .Values.postgresql.init.host | quote }}
+            - name: PG_PORT
+              value: {{ .Values.postgresql.init.port | quote }}
+            - name: PG_SSLMODE
+              value: {{ .Values.postgresql.init.sslmode | quote }}
+            - name: ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "postgresql.init.adminSecret is required" .Values.postgresql.init.adminSecret }}
+                  key: username
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "postgresql.init.adminSecret is required" .Values.postgresql.init.adminSecret }}
+                  key: password
+            - name: ADMIN_DB
+              value: {{ .Values.postgresql.database.name | quote }}
+            {{- range .Values.postgresql.init.users }}
+            {{- $name := required "postgresql.init.users[].name is required" .name | printf "%s" }}
+            - name: PW_{{ $name | replace "-" "_" | upper }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required (printf "postgresql.init.users[%s].passwordSecret is required" $name) .passwordSecret }}
+                  key: password
+            {{- end }}
+{{- end }}

@@ -1,1 +1,4 @@
-# No required values — telemetry-store secrets are optional for lint.
+# Placeholder Secret name. The chart requires it at render time.
+doris:
+  passwordSecret:
+    name: doris-telemetry-secret
