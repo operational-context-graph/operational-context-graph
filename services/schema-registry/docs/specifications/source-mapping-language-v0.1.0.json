@@ -46,7 +46,7 @@
     },
     "jsonPointer": {
       "type": "string",
-      "pattern": "^(?:/(?:[^~/]|~[01])*)+$"
+      "pattern": "^(?:/(?:[^~/]|~[01])+)+$"
     },
     "transformStep": {
       "type": "object",

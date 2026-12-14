@@ -476,6 +476,11 @@ The `target` member is an [RFC 6901](https://www.rfc-editor.org/info/rfc6901) JS
 empty string, because a rule cannot replace the whole record. The pointer MUST start with `/` and MUST escape
 `~` as `~0` and `/` as `~1`.
 
+Every reference token of the pointer MUST be non-empty. RFC 6901 allows an empty token, which names a member with the
+empty name. This language does not. The pointers `/`, `/a/`, `//a`, and `/a//b` are invalid. A target is a literal in
+the program text, so an empty token is a typing error, for example a trailing slash. An execution engine MUST fail
+compilation of a rule with such a target and report a corresponding diagnostic.
+
 An execution engine constructs the canonical record through the targets of the rules. The canonical record starts as an
 empty object. The root of the record is always an object, so the first token of a pointer is always a member name. To
 assign a value at a target, the engine walks the reference tokens of the pointer from the first to the last token:
