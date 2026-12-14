@@ -175,11 +175,31 @@ All inputs and outputs of the language are JSON values as defined in [RFC 8259](
 A JSON value is an object, an array, a string, a number, `true`, `false`, or `null`.
 
 - The order of members in an object has no meaning. The order of elements in an array has meaning.
-- A string is a sequence of Unicode scalar values.
+- A string is a sequence of Unicode scalar values. See [Valid strings](#valid-strings).
 - A number is an arbitrary-precision decimal value. The language does not limit its magnitude or precision. Expressions
   limit it. See [Numbers in expressions](#numbers-in-expressions).
 - The language has no implicit conversions between JSON types. Expressions compare an `int` and a `double` by value. See
   [Numbers in expressions](#numbers-in-expressions).
+
+### Valid strings
+
+[RFC 8259](https://www.rfc-editor.org/info/rfc8259) allows a JSON string to contain an escape sequence for a surrogate
+code point, such as `\ud800`. A surrogate is not a Unicode scalar value. The source mapping language therefore restricts
+these escapes. A `\u` escape of a high surrogate (`U+D800` to `U+DBFF`) is valid only when a `\u` escape of a low
+surrogate (`U+DC00` to `U+DFFF`) follows it immediately. The pair denotes one scalar value above `U+FFFF`, for example
+`\ud83d\ude00` for `U+1F600`. Every other `\u` escape of a surrogate is a _lone surrogate_ and is invalid. A UTF-8
+encoding of a surrogate is ill-formed and is also invalid.
+
+This rule applies to all JSON text of the source mapping language: the member names and string values of programs and of
+source records. An execution engine MUST reject a transformation program that contains a lone surrogate. It MUST fail
+the evaluation of a source mapping when the source record contains one. The engine MUST NOT replace a lone surrogate
+with `U+FFFD` or with any other character. I-JSON ([RFC 7493, section 2.1](https://www.rfc-editor.org/info/rfc7493)),
+which the descriptor already requires, contains the same restriction for surrogates. The source mapping language does
+not restrict noncharacters.
+
+The rule keeps every string encodable in UTF-8. It also keeps comparison, ordering, and output of strings the same in
+every execution engine, whatever its internal string type. Selectors follow the same rule in the `\u` escapes of quoted
+names, as RFC 9535 defines. CEL string literals cannot express a surrogate, so they need no extra rule.
 
 ### Missing and null
 
