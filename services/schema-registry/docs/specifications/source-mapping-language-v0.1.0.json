@@ -16,7 +16,6 @@
     "$schema": {"$ref": "#/$defs/absoluteUri"},
     "version": {"const": "0.1.0"},
     "onMissing": {"enum": ["error", "skip"]},
-    "onConversionError": {"const": "error"},
     "forEach": {
       "type": "object",
       "additionalProperties": false,
@@ -72,7 +71,6 @@
         "required": {"type": "boolean"},
         "default": true,
         "collect": {"type": "boolean"},
-        "copy": {"const": "deep"},
         "transform": {"$ref": "#/$defs/transformStep"},
         "transformChain": {
           "type": "array",
@@ -89,8 +87,7 @@
       "dependentSchemas": {
         "required": {"anyOf": [{"required": ["from"]}, {"required": ["fromItem"]}]},
         "default": {"anyOf": [{"required": ["from"]}, {"required": ["fromItem"]}]},
-        "collect": {"anyOf": [{"required": ["from"]}, {"required": ["fromItem"]}]},
-        "copy": {"anyOf": [{"required": ["from"]}, {"required": ["fromItem"]}]}
+        "collect": {"anyOf": [{"required": ["from"]}, {"required": ["fromItem"]}]}
       },
       "not": {
         "anyOf": [

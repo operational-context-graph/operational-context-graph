@@ -291,13 +291,8 @@ A transformation program is a JSON object with these members:
 | `$schema` | string | No | URI of the JSON Schema of the program. It has no effect on evaluation. |
 | `version` | string | Yes | Language version of the program, for example `0.1.0` |
 | `onMissing` | string | No | `error` or `skip`. The default is `error`. It defines the default handling of missing values. |
-| `onConversionError` | string | No | In version `0.1.0`, the only allowed value is `error`. The default is `error`. |
 | `forEach` | object | No | Produces one canonical record for each selected value. See [Iteration with `forEach`](#iteration-with-foreach). |
 | `rules` | array | Yes | Ordered list of one or more rules |
-
-`onConversionError` is a reserved member. A failed conversion always fails the evaluation in version `v0.1.0` of the
-source mapping language specification. The member lets later versions define other behavior without a change to the
-structure of the program.
 
 A transformation program that has a `forEach` member produces zero or more canonical records. The source mapping
 descriptor MUST reference it with `cardinality: many`. A transformation program without a `forEach` member produces
@@ -318,7 +313,6 @@ A rule is a JSON object with these members:
 | `required` | boolean | Overrides `onMissing` for this rule |
 | `default` | any JSON value | Value that the rule uses when the selector selects nothing |
 | `collect` | boolean | Collects all selected values into an array |
-| `copy` | string | Documents a deep copy. The only allowed value is `deep`. |
 | `transform` | object | One transformation step. See [Transformation step syntax](#syntax). |
 | `transformChain` | array | An ordered list of one or more transformation steps. See [Transformation step syntax](#syntax). |
 
@@ -335,7 +329,6 @@ The remaining members modify the rule. The following table shows which modifiers
 | `required` | Not allowed | Allowed. `true` is not allowed with `default` or `collect`. | Not allowed |
 | `default` | Not allowed | Allowed, except with `collect` and with `required: true` | Not allowed |
 | `collect` | Not allowed | Allowed, except with `default` and with `required: true` | Not allowed |
-| `copy` | Not allowed | Allowed | Not allowed |
 
 A rule MUST NOT contain both `transform` and `transformChain`.
 
@@ -347,10 +340,6 @@ An execution engine MUST reject a rule that violates one of these constraints at
 diagnostic.
 
 A rule that uses `fromItem` is valid only in a program that has a `forEach` member.
-
-The `copy` member has no effect on the result. All assigned values are copies. As part of the source mapping language
-version `v0.1.0` the member exists to document the intent of a rule that copies a complete source object. Future
-language versions may support different copy semantics.
 
 ### Iteration with `forEach`
 
@@ -913,7 +902,7 @@ compatible and can appear in a `MINOR` version:
 
 - New optional members of a program, a rule, or `forEach`
 - New CEL functions in the accepted constructs
-- New values for members that accept a closed set of values, such as `onConversionError`
+- New values for members that accept a closed set of values, such as `onMissing`
 
 These changes are breaking and require a `MAJOR` version:
 
@@ -926,7 +915,7 @@ The following areas are intentionally open for later versions:
 - Nested iteration and a variable for the position of an item
 - Selectors with filters
 - Exact decimal arithmetic in expressions
-- Other values for `onConversionError`, such as the use of a default value for a failed conversion
+- Handling of a failed conversion other than failing the evaluation, for example the use of a default value
 
 ## Appendix A: Complete example
 
@@ -962,7 +951,6 @@ The transformation program `example-cmdb-device-transformation.json`:
   "$schema": "https://operational-context-graph.dev/schemas/source-mapping-language-0.1.0.json",
   "version": "0.1.0",
   "onMissing": "error",
-  "onConversionError": "error",
   "rules": [
     {"target": "/entityType", "value": "device"},
     {"target": "/identifiers", "value": [{"type": "serial-number"}]},
@@ -972,7 +960,7 @@ The transformation program `example-cmdb-device-transformation.json`:
     {"target": "/temperature/unit", "value": "Cel"},
     {"target": "/observedAt", "from": "$.observed_at", "transform": {"name": "rfc3339-utc"}},
     {"target": "/source/system", "value": "example-cmdb"},
-    {"target": "/additionalProperties", "from": "$.labels", "copy": "deep"}
+    {"target": "/additionalProperties", "from": "$.labels"}
   ]
 }
 ```
