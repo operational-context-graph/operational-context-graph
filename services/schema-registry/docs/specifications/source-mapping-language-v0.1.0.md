@@ -35,7 +35,7 @@ corresponding diagnostic and produces the results this document defines for ever
 | Expression | A Common Expression Language (CEL) expression that computes a value or a boolean. |
 | Transform step | A call of a function that the execution profile defines. |
 | Execution profile | A named and immutable definition of the built-in functions that programs can call. |
-| Whitespace | A space (`U+0020`), a horizontal tab (`U+0009`), a line feed (`U+000A`), or a carriage return (`U+000D`). These are the whitespace characters of JSON text in RFC 8259 and the blank space of RFC 9535. The Unicode `White_Space` property is broader. Only the function `trim()` uses it. |
+| Whitespace | A space (`U+0020`), a horizontal tab (`U+0009`), a line feed (`U+000A`), or a carriage return (`U+000D`). These are the whitespace characters of JSON text in [RFC 8259](https://www.rfc-editor.org/info/rfc8259) and the blank space of [RFC 9535](https://www.rfc-editor.org/info/rfc9535). The Unicode `White_Space` property is broader. |
 
 ## Language overview
 
