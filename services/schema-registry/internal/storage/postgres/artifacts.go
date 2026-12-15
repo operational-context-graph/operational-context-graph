@@ -381,17 +381,22 @@ func (s *Snapshot) URIEntry(ctx context.Context, schemaVersion, uri string) (mod
 	}
 
 	// Bind the URI as data and require activated release visibility, including optional resource ownership coordinates.
+	//
+	// The concatenated predicate in the WHERE clause of the SQL query matches the hash expression index created by the
+	// URI catalog's exclusion constraint. This lets PostgreSQL use that index for an exact lookup instead of filtering
+	// all entries for the release. The separate predicates recheck both request coordinates but do not enable that
+	// expression index lookup alone.
 	const query = `
 SELECT entry.schema_version, entry.uri, entry.artifact_revision, entry.resource_name
 FROM schema_registry.uri_catalog_entries AS entry
 JOIN schema_registry.releases AS rel ON rel.schema_version = entry.schema_version
 WHERE (entry.schema_version || ':' || entry.uri) = ($1 || ':' || $2)
   AND entry.schema_version = $1 AND entry.uri = $2 AND rel.activated_sequence IS NOT NULL`
-	// The indexed compound key narrows lookup; separate predicates still recheck both exact request coordinates.
 	var entry model.URIEntry
 	err := s.tx.QueryRow(ctx, query, schemaVersion, uri).Scan(
 		&entry.SchemaVersion, &entry.URI, &entry.ArtifactRevision, &entry.ResourceName,
 	)
+
 	// Normalize absent catalog entries without reclassifying operational scan failures.
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.URIEntry{}, ErrNotFound
