@@ -64,10 +64,21 @@ func (t Timeouts) validate() error {
 	return nil
 }
 
-// Read executes fn in one read-only repeatable-read snapshot. It acquires and
-// releases its connection before the caller can write a network response.
-// fn MUST NOT retain the snapshot beyond the callback.
-// The acquisition deadline also bounds the transaction; query time does not restart that budget.
+// Read executes fn in one read-only repeatable-read transaction. All snapshot queries observe the same database view.
+//
+// Read acquires a pooled connection, establishes the snapshot, and invokes fn. If fn succeeds, Read commits the
+// transaction. On failure, Read attempts to roll back any unfinished transaction. Read releases the connection before
+// returning, including when fn panics.
+//
+// Callers MUST load response data inside fn and write network responses only after Read returns successfully. Here,
+// "callers" includes HTTP handlers that invoke Read indirectly through service or adapter layers. This ordering
+// prevents slow network writes from holding a pooled connection. Read guarantees release before returning; it does
+// not prevent network writes inside fn or concurrent response writes.
+//
+// fn MUST NOT retain the snapshot beyond the callback or issue concurrent queries through it. Response data MUST
+// remain usable without the snapshot.
+//
+// The acquisition deadline also bounds the transaction. The query budget does not restart or extend that deadline.
 func (s *Store) Read(ctx context.Context, fn func(context.Context, *Snapshot) error) error {
 	// Start the acquisition budget before waiting for a connection and retain it as the transaction's parent deadline.
 	acquireCtx, cancelAcquire := context.WithTimeout(ctx, s.timeouts.Acquire)
