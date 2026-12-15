@@ -16,7 +16,9 @@ import (
 
 // Artifact returns an activated-reachable immutable artifact revision.
 func (s *Snapshot) Artifact(ctx context.Context, revision string) (model.Artifact, error) {
-	// Retain activated selections when reachability evidence is missing, so verification can classify the corruption.
+	// Include revisions selected by activated releases even when their 'activated_revision_reachability' row is
+	// missing. Verification must classify that missing row as inconsistent registry state, not hide the revision
+	// as a not found error. Revisions without reachability evidence or an activated selection remain excluded.
 	const query = `
 SELECT a.artifact_revision, a.kind, a.artifact_type, a.created_under_schema_version,
        a.schema_class, a.target_schema_version, a.canonical_uri, a.payload_media_type,
