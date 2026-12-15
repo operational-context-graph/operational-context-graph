@@ -81,7 +81,9 @@ WHERE ra.schema_version = $1 AND ra.kind = $2 AND ra.artifact_type = $3
 	return retrievedArtifact, nil
 }
 
-// ReleaseArtifacts returns selected artifacts in the contract's canonical order.
+// ReleaseArtifacts returns selected artifact metadata in the contract's canonical order.
+// It verifies projection integrity but omits payload bytes. Unlike ReleaseArtifact, it
+// does not load payloads or validate their bytes against the declared size and digest.
 func (s *Snapshot) ReleaseArtifacts(
 	ctx context.Context,
 	schemaVersion string,
