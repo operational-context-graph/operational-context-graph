@@ -64,6 +64,7 @@ jobs:
           # 'snb' - Semantic Network Builder
           # 'sn' - Semantic Network
           # 'br' - Bundle Repository
+          # 'gc' - Greenhouse Connector
           scopes: |
             release
             deps
@@ -92,6 +93,7 @@ jobs:
             snb
             sn
             br
+            gc
           requireScope: true
 
       - uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
@@ -140,6 +142,7 @@ jobs:
             | `snb` | Semantic Network Builder |
             | `sn` | Semantic Network |
             | `br` | Bundle Repository |
+            | `gc` | Greenhouse Connector |
 
             </details>
 

@@ -31,6 +31,10 @@ on:
         description: "telemetry-store version (e.g. 0.0.1, leave empty to use latest released)"
         required: false
         type: string
+      version_greenhouse_connector:
+        description: "greenhouse-connector version (e.g. 0.0.1, leave empty to use latest released)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -106,6 +110,7 @@ jobs:
           V_INVENTORY_CONNECTOR: ${{ inputs.version_inventory_connector }}
           V_INVENTORY_STORE: ${{ inputs.version_inventory_store }}
           V_TELEMETRY_STORE: ${{ inputs.version_telemetry_store }}
+          V_GREENHOUSE_CONNECTOR: ${{ inputs.version_greenhouse_connector }}
           VERSION: ${{ inputs.version }}
           CRANE_BIN: /home/runner/.local/bin/crane
           # Each pin appends "<component-path>\t<version>\t<digest>" here; the
@@ -113,10 +118,11 @@ jobs:
           PIN_ROWS_FILE: ${{ runner.temp }}/pin-rows.tsv
         run: |
           : > "${PIN_ROWS_FILE}"
-          scripts/pin-subchart-versions.sh "data-ingestion"      "services/data-ingestion"                  "${V_DATA_INGESTION}"
-          scripts/pin-subchart-versions.sh "inventory-connector" "services/connectors/inventory-connector"  "${V_INVENTORY_CONNECTOR}"
-          scripts/pin-subchart-versions.sh "inventory-store"     "services/inventory-store"                 "${V_INVENTORY_STORE}"
-          scripts/pin-subchart-versions.sh "telemetry-store"     "services/telemetry-store"                 "${V_TELEMETRY_STORE}"
+          scripts/pin-subchart-versions.sh "data-ingestion"       "services/data-ingestion"                  "${V_DATA_INGESTION}"
+          scripts/pin-subchart-versions.sh "inventory-connector"  "services/connectors/inventory-connector"  "${V_INVENTORY_CONNECTOR}"
+          scripts/pin-subchart-versions.sh "inventory-store"      "services/inventory-store"                 "${V_INVENTORY_STORE}"
+          scripts/pin-subchart-versions.sh "telemetry-store"      "services/telemetry-store"                 "${V_TELEMETRY_STORE}"
+          scripts/pin-subchart-versions.sh "greenhouse-connector" "services/connectors/greenhouse-connector" "${V_GREENHOUSE_CONNECTOR}"
 
       - name: Update OCM component descriptor labels
         env:
@@ -124,6 +130,7 @@ jobs:
           V_INVENTORY_CONNECTOR: ${{ inputs.version_inventory_connector }}
           V_INVENTORY_STORE: ${{ inputs.version_inventory_store }}
           V_TELEMETRY_STORE: ${{ inputs.version_telemetry_store }}
+          V_GREENHOUSE_CONNECTOR: ${{ inputs.version_greenhouse_connector }}
         run: |
           # Resolve versions the same way pin-subchart-versions.sh does — use the
           # input if set, otherwise fall back to the latest git tag for each service.
@@ -136,6 +143,7 @@ jobs:
           export V_INVENTORY_CONNECTOR=$(resolve "$V_INVENTORY_CONNECTOR" "services/connectors/inventory-connector")
           export V_INVENTORY_STORE=$(resolve     "$V_INVENTORY_STORE"     "services/inventory-store")
           export V_TELEMETRY_STORE=$(resolve     "$V_TELEMETRY_STORE"     "services/telemetry-store")
+          export V_GREENHOUSE_CONNECTOR=$(resolve "$V_GREENHOUSE_CONNECTOR" "services/connectors/greenhouse-connector")
           scripts/update-ocm-component-labels.sh
 
       - name: Update changelog

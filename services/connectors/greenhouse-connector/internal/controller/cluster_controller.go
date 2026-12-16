@@ -17,9 +17,6 @@ type ClusterReconciler struct {
 	Publisher publisher.Publisher
 }
 
-// +kubebuilder:rbac:groups=greenhouse.sap,resources=clusters,verbs=get;list;watch
-// +kubebuilder:rbac:groups=greenhouse.sap,resources=clusters/status,verbs=get
-
 func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 

@@ -32,7 +32,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
-	// +kubebuilder:scaffold:imports
 )
 
 // These tests use Ginkgo (BDD-style Go testing framework). Refer to
@@ -61,10 +60,7 @@ var _ = BeforeSuite(func() {
 
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
-		CRDDirectoryPaths: []string{
-			filepath.Join("..", "..", "config", "crd", "bases"),
-			greenhouseCRDPath(),
-		},
+		CRDDirectoryPaths:     []string{greenhouseCRDPath()},
 		ErrorIfCRDPathMissing: false,
 	}
 
@@ -123,8 +119,7 @@ func greenhouseCRDPath() string {
 	}
 	// Prefer the exact version pinned in go.mod; fall back to any cached release.
 	candidates := []string{
-		filepath.Join(gopath, "pkg", "mod", "github.com", "cloudoperators", "greenhouse@v0.20.0", "charts", "manager", "crds"),
-		filepath.Join(gopath, "pkg", "mod", "github.com", "cloudoperators", "greenhouse@v0.20.1-0.20261124213830-ee081c48433f", "charts", "manager", "crds"),
+		filepath.Join(gopath, "pkg", "mod", "github.com", "cloudoperators", "greenhouse@v0.19.0", "charts", "manager", "crds"),
 	}
 	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {

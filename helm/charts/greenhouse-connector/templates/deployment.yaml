@@ -27,7 +27,6 @@ spec:
             - --connector-id={{ .Values.grpc.connectorID }}
             - --metrics-secure=false
             - --health-probe-bind-address=:8081
-            - --webhook-port=-1
             {{- if .Values.tls.enabled }}
             - --grpc-cert-file={{ .Values.tls.mountPath }}/tls.crt
             - --grpc-key-file={{ .Values.tls.mountPath }}/tls.key

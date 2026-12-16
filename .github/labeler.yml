@@ -18,6 +18,10 @@
   - changed-files:
       - any-glob-to-any-file: "services/connectors/inventory-connector/**"
 
+"greenhouse-connector":
+  - changed-files:
+      - any-glob-to-any-file: "services/connectors/greenhouse-connector/**"
+
 "proto":
   - changed-files:
       - any-glob-to-any-file:
