@@ -34,15 +34,17 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/usr/local/bin/migrate"]
           env:
-            {{- include "telemetry-store.dorisCredentialEnv" . | nindent 12 }}
-            - name: DORIS_MIGRATE_DSN
-              value: {{ include "telemetry-store.dorisDSN" . | quote }}
             - name: DORIS_REPLICATION_NUM
               value: {{ .Values.env.DORIS_REPLICATION_NUM | quote }}
             - name: DORIS_BUCKETS
               value: {{ .Values.env.DORIS_BUCKETS | quote }}
             - name: DORIS_DATABASE
               value: {{ .Values.env.DORIS_DATABASE | quote }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.dorisReadSecretName }}
+            - secretRef:
+                name: {{ .Values.dorisSecretName }}
       containers:
         - name: {{ .Chart.Name }}
           image: {{ include "telemetry-store.image" . }}
@@ -64,16 +66,12 @@ spec:
             httpGet:
               path: /readyz
               port: http
+          envFrom:
+            - secretRef:
+                name: {{ .Values.dorisSecretName }}
+            - secretRef:
+                name: {{ .Values.dorisReadSecretName }}
           env:
-            {{- include "telemetry-store.dorisCredentialEnv" . | nindent 12 }}
-            - name: DORIS_DSN
-              value: {{ include "telemetry-store.dorisDSN" . | quote }}
-            - name: DORIS_STREAM_LOAD_URL
-              value: {{ printf "http://%s:%v" (required "telemetry-store.doris.feServiceHost is required" .Values.doris.feServiceHost) .Values.doris.feHttpPort | quote }}
-            - name: DORIS_STREAM_LOAD_USER
-              value: "$(DORIS_USER)"
-            - name: DORIS_STREAM_LOAD_PASSWORD
-              value: "$(DORIS_PASSWORD)"
             - name: HTTP_PORT
               value: {{ .Values.env.HTTP_PORT | quote }}
             - name: LOG_LEVEL
