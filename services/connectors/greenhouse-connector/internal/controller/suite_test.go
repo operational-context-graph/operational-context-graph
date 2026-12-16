@@ -61,7 +61,7 @@ var _ = BeforeSuite(func() {
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
 		CRDDirectoryPaths:     []string{greenhouseCRDPath()},
-		ErrorIfCRDPathMissing: false,
+		ErrorIfCRDPathMissing: true,
 	}
 
 	// Retrieve the first found binary directory to allow running tests from IDEs
@@ -117,9 +117,8 @@ func greenhouseCRDPath() string {
 	if gopath == "" {
 		gopath = filepath.Join(os.Getenv("HOME"), "go")
 	}
-	// Prefer the exact version pinned in go.mod; fall back to any cached release.
 	candidates := []string{
-		filepath.Join(gopath, "pkg", "mod", "github.com", "cloudoperators", "greenhouse@v0.19.0", "charts", "manager", "crds"),
+		filepath.Join(gopath, "pkg", "mod", "github.com", "cloudoperators", "greenhouse@v0.20.0", "charts", "manager", "crds"),
 	}
 	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {
