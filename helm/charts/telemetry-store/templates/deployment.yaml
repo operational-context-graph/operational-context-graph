@@ -4,6 +4,10 @@ metadata:
   name: {{ include "telemetry-store.fullname" . }}
   labels:
     {{- include "telemetry-store.labels" . | nindent 4 }}
+  {{- with .Values.customAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:
@@ -13,6 +17,10 @@ spec:
     metadata:
       labels:
         {{- include "telemetry-store.selectorLabels" . | nindent 8 }}
+      {{- with .Values.customPodAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
