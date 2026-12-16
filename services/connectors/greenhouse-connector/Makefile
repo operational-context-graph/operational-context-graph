@@ -7,10 +7,7 @@ LOCALBIN ?= $(CURDIR)/bin
 $(LOCALBIN):
 	mkdir -p "$(LOCALBIN)"
 
-ENVTEST         ?= $(LOCALBIN)/setup-envtest
-GOLANGCI_LINT   ?= $(LOCALBIN)/golangci-lint
-
-GOLANGCI_LINT_VERSION ?= v2.13.1
+ENVTEST ?= $(LOCALBIN)/setup-envtest
 
 #ENVTEST_VERSION is derived from the controller-runtime version in go.mod
 ENVTEST_VERSION ?= $(shell go list -m -f '{{if .Replace}}{{.Replace.Version}}{{else}}{{.Version}}{{end}}' sigs.k8s.io/controller-runtime 2>/dev/null)
@@ -48,12 +45,12 @@ test-coverage:
 	$(SCRIPTS_DIR)/check-coverage.sh $(COVERAGE_DIR)/$(NAME).out
 
 .PHONY: lint
-lint: $(GOLANGCI_LINT)
-	"$(GOLANGCI_LINT)" run
+lint:
+	golangci-lint run
 
 .PHONY: lint-fix
-lint-fix: $(GOLANGCI_LINT)
-	"$(GOLANGCI_LINT)" run --fix
+lint-fix:
+	golangci-lint run --fix
 
 .PHONY: tidy
 tidy:
@@ -65,9 +62,6 @@ setup-envtest: $(ENVTEST)
 
 $(ENVTEST): $(LOCALBIN)
 	$(call go-install-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest,$(ENVTEST_VERSION))
-
-$(GOLANGCI_LINT): $(LOCALBIN)
-	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
 
 # go-install-tool installs a versioned binary into LOCALBIN, using a symlink to avoid re-downloading.
 define go-install-tool
@@ -81,3 +75,4 @@ mv "$(LOCALBIN)/$$(basename "$(1)")" "$(1)-$(3)"; \
 } ; \
 ln -sf "$$(realpath "$(1)-$(3)")" "$(1)"
 endef
+
