@@ -1,5 +1,8 @@
 # Schema Registry
 
+The _Schema Registry_ is the canonical source of the Operational Context Graph's data schema. It stores and versions
+every entity type, identifier type, edge type, and source mapping as immutable schema artifacts.
+
 ## Local Development
 
 ### Prerequisites
@@ -63,7 +66,6 @@ Additional `Makefile` targets are available to run individual tests suites:
 ```sh
 make test-unit
 make test-integration
-make test-benchmark
 ```
 
 The integration tests make use of [Testcontainers](https://golang.testcontainers.org/) to create container-based
@@ -74,7 +76,7 @@ All test-related `Makefile` targets support supplying additional [arguments](htt
 to the underlying `go test` command:
 
 ```shell
-make test-benchmark TEST_ARGS='-benchtime=1x'
+make test-unit TEST_ARGS='-count=1'
 ```
 
 ### Open Source license compliance check

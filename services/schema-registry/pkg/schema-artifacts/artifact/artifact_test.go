@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	schemaartifacts "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/offline"
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/strictjson"
 )
 
 // origin supplies the fixed Registry origin used by artifact-validation fixtures.
@@ -248,13 +250,17 @@ func TestPayloadFormats(t *testing.T) {
 		{"invalid context", `{"@context":42}`, ContextMediaType, KindContext, nil, "validate JSON-LD context"},
 		{"uncataloged context", `{"@context":"https://example.test/context"}`, ContextMediaType, KindContext, nil, "validate JSON-LD context"},
 		{"catalog context", `{"@context":"https://example.test/context"}`, ContextMediaType, KindContext, map[string]any{"https://example.test/context": map[string]any{"@context": map[string]any{"name": "https://example.test/name"}}}, ""},
+		// Resolve relative context names against the immutable payload URI, not a process-local base.
+		{"relative catalog context", `{"@context":"shared-context"}`, ContextMediaType, KindContext, map[string]any{origin + "/v1/resources/schema/device/shared-context": map[string]any{"@context": map[string]any{"name": "https://example.test/name"}}}, ""},
 		{"mapping JSON only", `{}`, "application/json", KindSourceMapping, nil, ""},
 		{"malformed payload", `{"a":`, SchemaMediaType, KindSchema, nil, "malformed JSON"},
 		{"duplicate context", `{"@context":{},"@context":{}}`, ContextMediaType, KindContext, nil, "duplicate JSON object member"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// Bind the case's bytes, kind, media type, and immutable base before invoking the format validator.
 			item := Artifact{Kind: test.kind, CanonicalURI: origin + "/v1/resources/schema/device/rev-1", Payload: Descriptor{MediaType: test.mediaType}, PayloadBytes: []byte(test.payload)}
 			err := item.ValidatePayloadFormatWithCatalog(test.catalog)
+			// Distinguish accepted documents from the specific rejection expected for each invalid case.
 			if test.want == "" {
 				require.NoError(t, err)
 			} else {
@@ -262,6 +268,64 @@ func TestPayloadFormats(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestJSONLD11ContextNumbers verifies strict parsing remains compatible with JSON-LD's numeric version marker.
+func TestJSONLD11ContextNumbers(t *testing.T) {
+	// Exercise both direct documents and catalog-loaded documents across valid, unsupported, and string-valued versions.
+	for _, cataloged := range []bool{false, true} {
+		for _, version := range []string{"1.1", "1.0", "2", `"1.1"`} {
+			t.Run(fmt.Sprintf("catalog=%t/version=%s", cataloged, version), func(t *testing.T) {
+				// Keep the version's JSON spelling intact so strict parsing determines its numeric or string type.
+				payload := []byte(`{"@context":{"@version":` + version + `,"name":"https://example.test/name"}}`)
+				var catalog map[string]any
+				if cataloged {
+					// Route the same context through the catalog to exercise conversion of retained json.Number values.
+					value, err := strictjson.Parse(payload)
+					require.NoError(t, err)
+					catalog = map[string]any{"https://example.test/context": value}
+					payload = []byte(`{"@context":"https://example.test/context"}`)
+				}
+				// Validate through the public entry point and accept only the numeric JSON-LD 1.1 marker.
+				item := Artifact{Kind: KindContext, Payload: Descriptor{MediaType: ContextMediaType}, PayloadBytes: payload}
+				err := item.ValidatePayloadFormatWithCatalog(catalog)
+				if version == "1.1" {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, "validate JSON-LD context")
+				}
+			})
+		}
+	}
+}
+
+// TestPayloadFormatWithOfflineLoaders verifies lazy offline resolution and fail-closed nil defaults.
+func TestPayloadFormatWithOfflineLoaders(t *testing.T) {
+	// Use one external identifier for both standards while keeping all referenced documents in memory.
+	const reference = "https://example.test/support"
+	for _, kind := range []Kind{KindSchema, KindContext} {
+		t.Run(string(kind), func(t *testing.T) {
+			// Arrange the appropriate schema or context reference and its independently supplied catalog document.
+			payload, mediaType := `{"$ref":"`+reference+`"}`, SchemaMediaType
+			catalog := map[string]any{reference: map[string]any{"type": "string"}}
+			if kind == KindContext {
+				payload, mediaType = `{"@context":"`+reference+`"}`, ContextMediaType
+				catalog[reference] = map[string]any{"@context": map[string]any{"@version": 1.1}}
+			}
+			item := Artifact{Kind: kind, CanonicalURI: origin + "/document", Payload: Descriptor{MediaType: mediaType}, PayloadBytes: []byte(payload)}
+			// Missing loaders reject references; explicit catalog-only loaders resolve the identical payload successfully.
+			require.Error(t, item.ValidatePayloadFormatWithLoaders(nil, nil))
+			require.NoError(t, item.ValidatePayloadFormatWithLoaders(offline.CatalogJSONSchemaLoader(catalog), offline.CatalogJSONLDLoader(catalog)))
+			// Supplying loaders must never bypass the strict parser's duplicate-member rejection.
+			item.PayloadBytes = []byte(`{"duplicate":1,"duplicate":2}`)
+			require.ErrorContains(t, item.ValidatePayloadFormatWithLoaders(offline.CatalogJSONSchemaLoader(catalog), offline.CatalogJSONLDLoader(catalog)), "duplicate JSON object member")
+		})
+	}
+	// Reference-free boolean schemas and inline contexts remain valid with deny-all loader defaults.
+	item := Artifact{Kind: KindSchema, CanonicalURI: origin + "/document", Payload: Descriptor{MediaType: SchemaMediaType}, PayloadBytes: []byte(`true`)}
+	require.NoError(t, item.ValidatePayloadFormatWithLoaders(nil, nil))
+	item.Kind, item.Payload.MediaType, item.PayloadBytes = KindContext, ContextMediaType, []byte(`{"@context":{"@version":1.1}}`)
+	require.NoError(t, item.ValidatePayloadFormatWithLoaders(nil, nil))
 }
 
 // TestValidDocumentURI preserves syntax rules and rejects malformed or empty identifiers without fetching them.

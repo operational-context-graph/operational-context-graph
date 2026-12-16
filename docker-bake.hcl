@@ -11,7 +11,7 @@
 # ---------------------------------------------------------------------------
 
 variable "GO_IMAGE" {
-  default = "golang:1.27@sha256:2920bb124f1a2e12a1d39f0cab756ae0068441ee1da7655dec7f5e374944095b"
+  default = "golang:1.27@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5"
 }
 
 variable "DISTROLESS_IMAGE" {
@@ -84,10 +84,19 @@ target "data-ingestion" {
   }
 }
 
+target "schema-registry" {
+  inherits   = ["_base"]
+  dockerfile = "services/schema-registry/Dockerfile"
+  tags       = ["${REGISTRY}/schema-registry:${VERSION}"]
+  labels = {
+    "org.opencontainers.image.description" = "The Schema Registry is the canonical source for the data schemas of the Operational Context Graph."
+  }
+}
+
 # ---------------------------------------------------------------------------
 # Groups
 # ---------------------------------------------------------------------------
 
 group "default" {
-  targets = ["inventory-connector", "inventory-store", "telemetry-store", "data-ingestion"]
+  targets = ["inventory-connector", "inventory-store", "telemetry-store", "data-ingestion", "schema-registry"]
 }
