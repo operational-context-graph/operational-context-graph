@@ -4,6 +4,10 @@ metadata:
   name: {{ include "otelcol.fullname" . }}-config
   labels:
     {{- include "otelcol.labels" . | nindent 4 }}
+  {{- with .Values.customAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 data:
   config.yaml: |
     receivers:

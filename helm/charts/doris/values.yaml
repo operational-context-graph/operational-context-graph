@@ -79,3 +79,9 @@ beSpec:
     streaming_load_max_mb = 10240
   # Set to false in production (this bypasses the BE startup check for nofile/nproc ulimits)
   skipUlimitCheck: true
+
+# customAnnotations are added to all Kubernetes resource metadata.annotations.
+# Use for CD-system metadata, for example ArgoCD sync waves:
+#   customAnnotations:
+#     argocd.argoproj.io/sync-wave: "0"
+customAnnotations: {}

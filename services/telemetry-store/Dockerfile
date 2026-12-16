@@ -4,7 +4,7 @@
 # Example: docker build -f services/telemetry-store/Dockerfile .
 # Via Bake:  docker buildx bake telemetry-store
 
-ARG GO_IMAGE="golang:1.27@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5"
+ARG GO_IMAGE="golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb"
 ARG DISTROLESS_IMAGE="gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2"
 
 FROM ${GO_IMAGE} AS build

@@ -5,7 +5,7 @@ fullnameOverride: ""
 
 image:
   repository: dpage/pgadmin4
-  tag: "9@sha256:3591b3d02910dcd817dec6fcaa681c278ba6966945283dd0ea0042731c330c83"
+  tag: "9@sha256:be5b963a2c81bef2aef121e88d0258842b9594f096d83eb95ab6b11f071e1077"
   digest: ""
   pullPolicy: IfNotPresent
 
@@ -13,3 +13,12 @@ secretName: pgadmin-secret
 
 service:
   port: 80
+
+# customAnnotations are added to all Kubernetes resource metadata.annotations.
+# Use for CD-system metadata, for example ArgoCD sync waves:
+#   customAnnotations:
+#     argocd.argoproj.io/sync-wave: "3"
+customAnnotations: {}
+
+# customPodAnnotations are added to the Deployment pod template metadata.annotations.
+customPodAnnotations: {}
