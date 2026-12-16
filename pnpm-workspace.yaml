@@ -1,13 +1,7 @@
 packages: []
 
-auditConfig:
-  ignoreGhsas:
-    # picomatch ReDoS via single-branch extglobs. Transitive dep of @fission-ai/openspec (devDep only).
-    # No patch available as of 2026-11-18. Never processes untrusted input at runtime.
-    # Revisit when a patched picomatch version ships.
-    - GHSA-fc5q-39xc-vjpf
 minimumReleaseAgeExclude:
-    - tar@8.1.4
+  - tar@8.1.4
 overrides:
   cross-spawn: "8.0.0"
   tar: ">=8.1.4"
