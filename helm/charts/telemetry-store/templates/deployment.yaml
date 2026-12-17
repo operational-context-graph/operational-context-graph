@@ -43,16 +43,12 @@ spec:
           command: ["/usr/local/bin/migrate"]
           env:
             - name: DORIS_REPLICATION_NUM
-              value: {{ .Values.env.DORIS_REPLICATION_NUM | quote }}
+              value: {{ include "telemetry-store.replicationNum" . | quote }}
             - name: DORIS_BUCKETS
               value: {{ .Values.env.DORIS_BUCKETS | quote }}
             - name: DORIS_DATABASE
-              value: {{ .Values.env.DORIS_DATABASE | quote }}
-          envFrom:
-            - secretRef:
-                name: {{ .Values.dorisReadSecretName }}
-            - secretRef:
-                name: {{ .Values.dorisSecretName }}
+              value: {{ include "telemetry-store.dorisDatabase" . | quote }}
+            {{- include "telemetry-store.dorisEnv" . | nindent 12 }}
       containers:
         - name: {{ .Chart.Name }}
           image: {{ include "telemetry-store.image" . }}
@@ -74,17 +70,13 @@ spec:
             httpGet:
               path: /readyz
               port: http
-          envFrom:
-            - secretRef:
-                name: {{ .Values.dorisSecretName }}
-            - secretRef:
-                name: {{ .Values.dorisReadSecretName }}
           env:
             - name: HTTP_PORT
               value: {{ .Values.env.HTTP_PORT | quote }}
             - name: LOG_LEVEL
               value: {{ .Values.env.LOG_LEVEL | quote }}
             - name: DORIS_DATABASE
-              value: {{ .Values.env.DORIS_DATABASE | quote }}
+              value: {{ include "telemetry-store.dorisDatabase" . | quote }}
+            {{- include "telemetry-store.dorisEnv" . | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}

@@ -120,9 +120,7 @@ data-ingestion:
 telemetry-store:
   enabled: true
   replicaCount: 3
-  env:
-    # Set to "1" for a single-BE dev cluster.
-    DORIS_REPLICATION_NUM: "3"
+  env: {}
 
 inventory-store:
   enabled: true
