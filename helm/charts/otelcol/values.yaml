@@ -30,7 +30,8 @@ securityContext:
       - ALL
 
 # Endpoint of the data-ingestion gRPC receiver (OTLP/gRPC, no TLS).
-dataIngestionEndpoint: "ocg-data-ingestion:9090"
+# Empty uses the data-ingestion Service of this release: <release>-data-ingestion:9090.
+dataIngestionEndpoint: ""
 
 resources: {}
 

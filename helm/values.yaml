@@ -112,10 +112,7 @@ data-ingestion:
     maxconns: 10
     passwordSecret:
       key: password
-  telemetryStore:
-    baseURL: "http://ocg-telemetry-store:8080"
-  inventoryStore:
-    baseURL: "http://ocg-inventory-store:8080"
+  # The store URLs default to the Services of this release.
 
 telemetry-store:
   enabled: true
@@ -206,7 +203,7 @@ inventory-connector:
       name: "netbox-token"
       key: token
   grpc:
-    endpoint: "ocg-data-ingestion:9090"
+    # endpoint is empty on purpose: the chart uses "<release>-data-ingestion:9090".
     connectorID: "ocg-inventory-connector"
   connector:
     schemaVersion: "0.0.1"
@@ -216,4 +213,5 @@ inventory-connector:
 otelcol:
   enabled: true
   fullnameOverride: otelcol
-  dataIngestionEndpoint: "ocg-data-ingestion:9090"
+  # dataIngestionEndpoint is empty on purpose: the chart uses
+  # "<release>-data-ingestion:9090".

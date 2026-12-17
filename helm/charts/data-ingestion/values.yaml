@@ -58,12 +58,14 @@ database:
     name: ""
     key: password
 
-# Downstream store base URLs.
+# Downstream store base URLs. Empty uses the Service of this release:
+# http://<release>-telemetry-store:8080 and http://<release>-inventory-store:8080.
+# Set a URL to override, for example when a store sets fullnameOverride.
 telemetryStore:
-  baseURL: "http://telemetry-store:8080"
+  baseURL: ""
 
 inventoryStore:
-  baseURL: "http://inventory-store:8080"
+  baseURL: ""
 
 resources: {}
 

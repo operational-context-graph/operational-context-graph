@@ -102,9 +102,9 @@ spec:
                   name: {{ include "data-ingestion.dbPasswordSecret" . | quote }}
                   key: {{ .Values.database.passwordSecret.key | quote }}
             - name: OCG_DI_TELEMETRY_STORE__BASE_URL
-              value: {{ .Values.telemetryStore.baseURL | quote }}
+              value: {{ include "data-ingestion.telemetryStoreURL" . | quote }}
             - name: OCG_DI_INVENTORY_STORE__BASE_URL
-              value: {{ .Values.inventoryStore.baseURL | quote }}
+              value: {{ include "data-ingestion.inventoryStoreURL" . | quote }}
             {{- if .Values.tls.enabled }}
             - name: OCG_DI_GRPC__TLS__CERT_FILE
               value: {{ .Values.tls.mountPath }}/tls.crt

@@ -67,3 +67,26 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- .Values.database.passwordSecret.name | default (dig "postgresql" "users" .Chart.Name "passwordSecret" "" (.Values.global | default dict)) | required "database.passwordSecret.name or global.postgresql.users.data-ingestion.passwordSecret is required" -}}
 {{- end -}}
 
+{{/*
+Service name of another OCG chart in this release. It follows the fullname rule
+of that chart, so it matches unless that chart sets fullnameOverride or nameOverride.
+Call it with a dict: ctx (the root context) and chart (the target chart name).
+*/}}
+{{- define "data-ingestion.peerService" -}}
+{{- $rel := .ctx.Release.Name -}}
+{{- if contains .chart $rel -}}
+{{- $rel | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s" $rel .chart | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* telemetry-store base URL. telemetryStore.baseURL wins, then the Service of this release on port 8080. */}}
+{{- define "data-ingestion.telemetryStoreURL" -}}
+{{- .Values.telemetryStore.baseURL | default (printf "http://%s:8080" (include "data-ingestion.peerService" (dict "ctx" . "chart" "telemetry-store"))) -}}
+{{- end -}}
+
+{{/* inventory-store base URL. inventoryStore.baseURL wins, then the Service of this release on port 8080. */}}
+{{- define "data-ingestion.inventoryStoreURL" -}}
+{{- .Values.inventoryStore.baseURL | default (printf "http://%s:8080" (include "data-ingestion.peerService" (dict "ctx" . "chart" "inventory-store"))) -}}
+{{- end -}}
