@@ -40,9 +40,38 @@ kubectl annotate clusterrolebinding/doris-operator-rolebinding \
 ### 1. Create secrets
 
 ```sh
-# PostgreSQL password (used by data-ingestion and inventory-store)
+# PostgreSQL database owner. CloudNativePG reads username and password.
 kubectl create secret generic postgres-secret \
-  --from-literal=password=<your-postgres-password> \
+  --type=kubernetes.io/basic-auth \
+  --from-literal=username=ocg \
+  --from-literal=password=<owner-password> \
+  -n <namespace> --dry-run=client -o yaml | kubectl apply -f -
+
+# One PostgreSQL role per service. The username MUST equal the role name.
+# The label makes CloudNativePG apply later password changes.
+for pair in inventory:ocg_inventory ingestion:ocg_ingestion; do
+  kubectl create secret generic "postgres-${pair%%:*}-secret" \
+    --type=kubernetes.io/basic-auth \
+    --from-literal=username="${pair##*:}" \
+    --from-literal=password=<password-for-${pair##*:}> \
+    -n <namespace> --dry-run=client -o yaml | kubectl apply -f -
+  kubectl label secret "postgres-${pair%%:*}-secret" cnpg.io/reload=true \
+    -n <namespace> --overwrite
+done
+
+# Doris root password. The provisioning Job sets it on the first run.
+kubectl create secret generic doris-admin-secret \
+  --type=kubernetes.io/basic-auth \
+  --from-literal=username=root \
+  --from-literal=password=<doris-root-password> \
+  -n <namespace> --dry-run=client -o yaml | kubectl apply -f -
+
+# Password of the Doris user ocg_telemetry. The provisioning Job creates the user,
+# and telemetry-store reads the same Secret to build its connection strings.
+# Use only A-Z a-z 0-9 . _ ~ ! * ( ) + , ; : = & and - in the password.
+# The Job rejects other characters.
+kubectl create secret generic doris-telemetry-secret \
+  --from-literal=password=<doris-telemetry-password> \
   -n <namespace> --dry-run=client -o yaml | kubectl apply -f -
 
 # NetBox API token (used by inventory-connector)
@@ -51,56 +80,75 @@ kubectl create secret generic netbox-token \
   -n <namespace> --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-### 2. Deploy OCG (first pass, without telemetry-store)
-
-Install the chart with Doris enabled but `telemetry-store` disabled. The Doris root password is not set yet, so the telemetry-store secrets cannot be created at this point.
+### 2. Deploy OCG
 
 ```sh
 helm upgrade --install ocg helm/ \
   --namespace <namespace> \
   --create-namespace \
-  --set telemetry-store.enabled=false
+  --wait --wait-for-jobs --timeout 15m
 ```
 
-Wait until Doris FE is `Running` and BE shows `Alive=true`:
+The `doris` subchart runs a provisioning Job. It waits for the Doris FE, sets the `root` password from `doris-admin-secret`, creates the database `ocg` and the user `ocg_telemetry`, and grants that user rights on `ocg` only. The Job is safe to run again.
+
+The services start at the same time and retry until the database, users and grants exist. A few init-container restarts during the first install are normal.
+
+### Names that several charts share
+
+Set database, user, and Secret names once, under `global` in `helm/values.yaml`:
+
+| Value | Used by |
+| --- | --- |
+| `global.postgresql.database` | `postgresql` creates it. `inventory-store` and `data-ingestion` connect to it. |
+| `global.postgresql.users.<service>` | `postgresql` creates each role. The service named `<service>` uses its entry. |
+| `global.doris.database` | `doris` creates it. `telemetry-store` migrates it. |
+| `global.doris.users.<service>` | `doris` creates each user. `telemetry-store` uses its entry. |
+
+Each entry has a `name` and a `passwordSecret`. A value set on a single chart still wins over `global`, so a service can point at another database or user. The key under `users` MUST be the chart name of the service.
+
+To rename the Doris user, change one value. Create the new Secret first:
 
 ```sh
-kubectl get doriscluster -n <namespace>
+helm upgrade ocg helm/ -n <namespace> --reuse-values \
+  --set global.doris.users.telemetry-store.name=<new-user> \
+  --set global.doris.users.telemetry-store.passwordSecret=<new-secret>
 ```
 
-### 3. Set the Doris root password and create telemetry-store secrets
+### Service URLs
 
-Once the cluster is healthy, set the root password and create the telemetry-store secrets using the same value:
+The charts find each other by Service name, built from the release name. You set no URL:
+
+| Caller | Target |
+| --- | --- |
+| `data-ingestion` | `http://<release>-telemetry-store:8080` and `http://<release>-inventory-store:8080` |
+| `inventory-connector` | `<release>-data-ingestion:9090` |
+| `otelcol` | `<release>-data-ingestion:9090` |
+
+The name follows the Service naming rule of each chart. If a chart sets `fullnameOverride` or `nameOverride`, set the matching URL on the caller: `data-ingestion.telemetryStore.baseURL`, `data-ingestion.inventoryStore.baseURL`, `inventory-connector.grpc.endpoint`, or `otelcol.dataIngestionEndpoint`.
+
+### Upgrading from the old telemetry-store values
+
+The values `dorisSecretName`, `dorisReadSecretName` and `dorisMigratorSecretName` no longer exist. The chart builds the connection strings itself. Delete the three `telemetry-store-doris-*` Secrets after the upgrade. The user and Secret names now come from `global.doris.users.telemetry-store`, so you set nothing on the telemetry-store chart.
+
+### Rotate a password
+
+Update the Secret, then change `provisioning.rerunToken` for Doris, or restart the pods for PostgreSQL:
 
 ```sh
-kubectl exec -n <namespace> ocg-doris-fe-0 \
-  -- mysql -h 127.0.0.1 -P 9030 -u root \
-  -e "SET PASSWORD FOR 'root'@'%' = PASSWORD('<your-doris-password>');"
-
-# Doris write credentials (used by telemetry-store for stream load)
-kubectl create secret generic telemetry-store-doris-secret \
-  --from-literal=DORIS_STREAM_LOAD_URL="http://ocg-doris-fe-service:8030" \
-  --from-literal=DORIS_STREAM_LOAD_USER="root" \
-  --from-literal=DORIS_STREAM_LOAD_PASSWORD="<your-doris-password>" \
-  -n <namespace> --dry-run=client -o yaml | kubectl apply -f -
-
-# Doris read credentials (used by telemetry-store for queries)
-kubectl create secret generic telemetry-store-doris-read-secret \
-  --from-literal=DORIS_DSN="root:<your-doris-password>@tcp(ocg-doris-fe-service:9030)/" \
-  -n <namespace> --dry-run=client -o yaml | kubectl apply -f -
-
-# Doris DDL credentials (used by the telemetry-store migration init container)
-kubectl create secret generic telemetry-store-doris-ddl-secret \
-  --from-literal=DORIS_MIGRATE_DSN="root:<your-doris-password>@tcp(ocg-doris-fe-service:9030)/" \
-  -n <namespace> --dry-run=client -o yaml | kubectl apply -f -
+helm upgrade ocg helm/ -n <namespace> --reuse-values --set doris.provisioning.rerunToken=<new-value>
+kubectl rollout restart deployment -n <namespace> -l app.kubernetes.io/instance=ocg
 ```
 
-### 4. Enable telemetry-store and upgrade
+### Doris access notes
 
-```sh
-helm upgrade --install ocg helm/ \
-  --namespace <namespace>
-```
+- Until the Job sets the password, `root` has none. The NetworkPolicy closes that gap: only the Doris pods, the operator, the provisioning Job and telemetry-store can reach the FE. It works only if your CNI enforces NetworkPolicy.
+- Set `doris.networkPolicy.operatorNamespace` to the namespace of the Doris operator (default `doris-operator`). A wrong value stops the operator from registering BEs. Add other clients with `doris.networkPolicy.extraClients`.
+- The operator and the BEs log in with `doris-admin-secret` (`authSecret`). Without it they cannot register once `root` has a password.
+- After the Job runs, `root` needs the admin password from every other pod. The FE pod itself still accepts `root` without a password on the loopback address, so limit `pods/exec` on the FE pod.
+
+### Doris size
+
+Set `global.doris.beReplicas` to the number of Doris BEs. The chart creates that many BEs, and telemetry-store uses the same number, at most 3, as the table replication number. Doris cannot create a table with more replicas than BEs. Set `telemetry-store.env.DORIS_REPLICATION_NUM` only to override it.
 
 ## Brownfield CD system integration (ArgoCD, Flux)
 
