@@ -1,13 +1,95 @@
+{{- /*
+The provisioning script. It is a named template so that the Job name can include
+a hash of it: a Job spec is immutable, so a changed script needs a new Job.
+*/ -}}
+{{- define "doris.provisionScript" -}}
+set -eu
+# Never enable "set -x": it would print the passwords.
+
+# Names go into SQL, so allow only safe characters.
+valid_name() { [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "invalid name: $1" >&2; exit 1; }; }
+# Passwords go into SQL string literals and into connection strings
+# that telemetry-store parses as a URL. Allow only characters that
+# survive both. The message never prints the password.
+valid_password() {
+  local re='^[A-Za-z0-9._~!*()+,;:=&-]+$'
+  [[ "$1" =~ $re ]] || {
+    echo "invalid password for $2: use only A-Z a-z 0-9 . _ ~ ! * ( ) + , ; : = & -" >&2
+    exit 1
+  }
+}
+
+# sql_root runs the SQL it reads from stdin as root. $1 is the root
+# password, empty before step 3. Stdin keeps secrets out of arguments.
+sql_root() { MYSQL_PWD="$1" mysql -h "$FE_HOST" -P "$FE_PORT" -u root --connect-timeout=5 -N -B; }
+
+# 1. Validate every input before any change.
+valid_name "$DATABASE"
+valid_password "$ROOT_PASSWORD" root
+{{- range $i, $u := .users }}
+valid_name "$USER_{{ $i }}_NAME"
+valid_password "$USER_{{ $i }}_PASSWORD" "$USER_{{ $i }}_NAME"
+{{- end }}
+
+# 2. Wait for the FE to accept SQL, and find out which password root
+#    has now. After the first run it is the admin password. Before
+#    that, root has no password.
+ROOT_AUTH=""
+deadline=$(( $(date +%s) + TIMEOUT_SECONDS ))
+while :; do
+  if echo "SHOW DATABASES" | sql_root "$ROOT_PASSWORD" >/dev/null 2>&1; then
+    ROOT_AUTH="$ROOT_PASSWORD"; break
+  elif echo "SHOW DATABASES" | sql_root "" >/dev/null 2>&1; then
+    break
+  fi
+  [ "$(date +%s)" -lt "$deadline" ] || { echo "FE not ready in time" >&2; exit 1; }
+  sleep 5
+done
+
+# 3. Set the root password on the first run. Until then the FE
+#    accepts root without a password, so do this before anything else.
+if [ -z "$ROOT_AUTH" ]; then
+  echo "SET PASSWORD FOR 'root'@'%' = PASSWORD('${ROOT_PASSWORD}');" | sql_root ""
+  ROOT_AUTH="$ROOT_PASSWORD"
+  echo "set the root password"
+else
+  echo "root password was already set"
+fi
+
+# 4. Create the database.
+echo "CREATE DATABASE IF NOT EXISTS \`${DATABASE}\`;" | sql_root "$ROOT_AUTH"
+
+# 5. Create each user, set its password again so a rotation applies,
+#    and grant rights on its own database only.
+provision_user() {
+  sql_root "$ROOT_AUTH" <<SQL
+CREATE USER IF NOT EXISTS '$1'@'%' IDENTIFIED BY '$2';
+SET PASSWORD FOR '$1'@'%' = PASSWORD('$2');
+GRANT ALL ON internal.\`${DATABASE}\`.* TO '$1'@'%';
+SQL
+  echo "provisioned user $1"
+}
+{{- range $i, $u := .users }}
+provision_user "$USER_{{ $i }}_NAME" "$USER_{{ $i }}_PASSWORD"
+{{- end }}
+echo "done"
+{{- end -}}
 {{- if and .Values.enabled .Values.provisioning.enabled -}}
 {{- $p := .Values.provisioning -}}
 {{- $database := include "doris.database" . -}}
 {{- $users := include "doris.users" . | fromJsonArray -}}
-{{- /* The Job name changes with its inputs, because a Job spec is immutable. */ -}}
-{{- $sum := toJson (list $database $p.adminSecret $users $p.rerunToken .Values.feSpec.image) | sha256sum | trunc 8 -}}
+{{- $script := include "doris.provisionScript" (dict "users" $users) -}}
+{{- /*
+The Job name changes with its inputs, because a Job spec is immutable. The hash
+covers everything that reaches the pod: the script, the timeout, the image and
+the chart version. The release name is cut so that the name fits in 63
+characters, which is the limit of the job-name label.
+*/ -}}
+{{- $sum := toJson (list $database $p.adminSecret $users $p.rerunToken .Values.feSpec.image ($p.timeoutSeconds | int) $script .Chart.Version) | sha256sum | trunc 8 -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ .Release.Name }}-doris-provision-{{ $sum }}
+  name: {{ .Release.Name | trunc 38 | trimSuffix "-" }}-doris-provision-{{ $sum }}
   labels:
     app.kubernetes.io/name: doris
     app.kubernetes.io/instance: {{ .Release.Name }}
@@ -19,7 +101,7 @@ metadata:
   {{- end }}
 spec:
   backoffLimit: 3
-  activeDeadlineSeconds: {{ add $p.timeoutSeconds 300 }}
+  activeDeadlineSeconds: {{ add ($p.timeoutSeconds | int) 300 }}
   template:
     metadata:
       labels:
@@ -52,13 +134,15 @@ spec:
             - name: DATABASE
               value: {{ $database | quote }}
             - name: TIMEOUT_SECONDS
-              value: {{ $p.timeoutSeconds | quote }}
+              value: {{ $p.timeoutSeconds | int | quote }}
             - name: ROOT_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ $p.adminSecret }}
                   key: password
             {{- range $i, $u := $users }}
+            - name: USER_{{ $i }}_NAME
+              value: {{ $u.name | quote }}
             - name: USER_{{ $i }}_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -68,74 +152,5 @@ spec:
           command: ["/bin/bash", "-c"]
           args:
             - |
-              set -eu
-              # Never enable "set -x": it would print the passwords.
-
-              # Names go into SQL, so allow only safe characters.
-              valid_name() { [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "invalid name: $1" >&2; exit 1; }; }
-              # Passwords go into SQL string literals and into connection strings
-              # that telemetry-store parses as a URL. Allow only characters that
-              # survive both. The message never prints the password.
-              valid_password() {
-                local re='^[A-Za-z0-9._~!*()+,;:=&-]+$'
-                [[ "$1" =~ $re ]] || {
-                  echo "invalid password for $2: use only A-Z a-z 0-9 . _ ~ ! * ( ) + , ; : = & -" >&2
-                  exit 1
-                }
-              }
-
-              # sql_root runs the SQL it reads from stdin as root. $1 is the root
-              # password, empty before step 3. Stdin keeps secrets out of arguments.
-              sql_root() { MYSQL_PWD="$1" mysql -h "$FE_HOST" -P "$FE_PORT" -u root --connect-timeout=5 -N -B; }
-
-              # 1. Validate every input before any change.
-              valid_name "$DATABASE"
-              valid_password "$ROOT_PASSWORD" root
-              {{- range $i, $u := $users }}
-              valid_name {{ $u.name | quote }}
-              valid_password "$USER_{{ $i }}_PASSWORD" {{ $u.name | quote }}
-              {{- end }}
-
-              # 2. Wait for the FE to accept SQL, and find out which password root
-              #    has now. After the first run it is the admin password. Before
-              #    that, root has no password.
-              ROOT_AUTH=""
-              deadline=$(( $(date +%s) + TIMEOUT_SECONDS ))
-              while :; do
-                if echo "SHOW DATABASES" | sql_root "$ROOT_PASSWORD" >/dev/null 2>&1; then
-                  ROOT_AUTH="$ROOT_PASSWORD"; break
-                elif echo "SHOW DATABASES" | sql_root "" >/dev/null 2>&1; then
-                  break
-                fi
-                [ "$(date +%s)" -lt "$deadline" ] || { echo "FE not ready in time" >&2; exit 1; }
-                sleep 5
-              done
-
-              # 3. Set the root password on the first run. Until then the FE
-              #    accepts root without a password, so do this before anything else.
-              if [ -z "$ROOT_AUTH" ]; then
-                echo "SET PASSWORD FOR 'root'@'%' = PASSWORD('${ROOT_PASSWORD}');" | sql_root ""
-                ROOT_AUTH="$ROOT_PASSWORD"
-                echo "set the root password"
-              else
-                echo "root password was already set"
-              fi
-
-              # 4. Create the database.
-              echo "CREATE DATABASE IF NOT EXISTS \`${DATABASE}\`;" | sql_root "$ROOT_AUTH"
-
-              # 5. Create each user, set its password again so a rotation applies,
-              #    and grant rights on its own database only.
-              provision_user() {
-                sql_root "$ROOT_AUTH" <<SQL
-              CREATE USER IF NOT EXISTS '$1'@'%' IDENTIFIED BY '$2';
-              SET PASSWORD FOR '$1'@'%' = PASSWORD('$2');
-              GRANT ALL ON internal.\`${DATABASE}\`.* TO '$1'@'%';
-              SQL
-                echo "provisioned user $1"
-              }
-              {{- range $i, $u := $users }}
-              provision_user {{ $u.name | quote }} "$USER_{{ $i }}_PASSWORD"
-              {{- end }}
-              echo "done"
+              {{- include "doris.provisionScript" (dict "users" $users) | nindent 14 }}
 {{- end }}
