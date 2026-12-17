@@ -14,6 +14,18 @@ global:
       data-ingestion:
         name: ocg_ingestion
         passwordSecret: postgres-ingestion-secret
+  doris:
+    # Number of Doris backends (BE). The doris chart creates this many BEs.
+    # telemetry-store uses it for the table replication number (at most 3).
+    beReplicas: 1
+    # Database that the doris chart creates and telemetry-store migrates.
+    database: ocg
+    # One user per service, keyed by the chart name of the service. The doris
+    # chart creates the users. Each service uses its own entry.
+    users:
+      telemetry-store:
+        name: ocg_telemetry
+        passwordSecret: doris-telemetry-secret
 
 # Example: ArgoCD sync-wave annotations for all OCG components.
 # Wave 0 — infrastructure (databases): must be healthy before services start.
@@ -157,7 +169,7 @@ doris:
               storage: 5Gi
 
   beSpec:
-    replicas: 1
+    # The BE count comes from global.doris.beReplicas.
     image: apache/doris:be-4.1.4@sha256:08c139f3d0ec45090a5214fd76f19f84b871d05f1a2db83b5e35a85c193617b2
     requests:
       cpu: "4"

@@ -79,6 +79,52 @@ beSpec:
     streaming_load_max_mb = 10240
   # Set to false in production (this bypasses the BE startup check for nofile/nproc ulimits)
   skipUlimitCheck: true
+  # The operator runs a privileged init container on each BE (sysctl and swapoff).
+  # Set to true only where it cannot run, for example in a local kind cluster.
+  # Then set vm.max_map_count to 2000000 on the node yourself.
+  skipDefaultSystemInit: false
+
+# Provisioning creates the Doris database, the service users and their grants.
+# The Doris operator does not do this. A Job runs the SQL against the FE and
+# is safe to run again. A changed database, user or Secret name creates a new
+# Job. To apply a rotated password, change rerunToken.
+provisioning:
+  enabled: true
+  # Secret for the Doris root user, with type kubernetes.io/basic-auth and the
+  # keys "username" (root) and "password". Create it before the install. The
+  # operator and the BEs log in with it, and the Job sets the password when
+  # root has none.
+  adminSecret: doris-admin-secret
+  # Database to create. Names use letters, digits and underscore only.
+  # Empty uses global.doris.database, then "ocg".
+  database: ""
+  # One Doris user per service, each with a name and passwordSecret. Leave this
+  # empty to take the users from global.doris.users, which telemetry-store reads
+  # too. Each Secret needs the key "password".
+  # Passwords MUST use only A-Z a-z 0-9 . _ ~ ! * ( ) + , ; : = & and -.
+  # The Job rejects other characters, because telemetry-store parses the
+  # password inside a connection string.
+  users: []
+  # Give the Job a new value to run it again, for example after a rotation.
+  rerunToken: ""
+  # Give up after this many seconds if the FE does not become ready.
+  timeoutSeconds: 900
+
+# NetworkPolicy for the Doris FE. It limits who can open a SQL connection (9030)
+# or stream load (8030). Enforcement needs a CNI that supports NetworkPolicy.
+# A policy that selects the FE blocks all other ingress to it, so the Doris
+# pods and the operator are allowed on every port.
+networkPolicy:
+  enabled: true
+  # Namespace of the Doris operator. A wrong value stops the operator from
+  # managing the cluster, for example from registering BEs.
+  operatorNamespace: doris-operator
+  # Extra clients that may reach ports 9030 and 8030. Each entry is a
+  # NetworkPolicyPeer, for example:
+  #   - podSelector:
+  #       matchLabels:
+  #         app: my-client
+  extraClients: []
 
 # customAnnotations are added to all Kubernetes resource metadata.annotations.
 # Use for CD-system metadata, for example ArgoCD sync waves:
