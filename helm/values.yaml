@@ -1,4 +1,19 @@
-global: {}
+# Names that several charts share. Set each name once here. A chart reads its
+# own value first, so a value set on a chart still overrides this.
+global:
+  postgresql:
+    # Database that the postgresql chart creates and the services connect to.
+    database: ocg
+    # One role per service, keyed by the chart name of the service. Create each
+    # Secret before the install (see the README). The postgresql chart creates
+    # the roles. Each service uses its own entry.
+    users:
+      inventory-store:
+        name: ocg_inventory
+        passwordSecret: postgres-inventory-secret
+      data-ingestion:
+        name: ocg_ingestion
+        passwordSecret: postgres-ingestion-secret
 
 # Example: ArgoCD sync-wave annotations for all OCG components.
 # Wave 0 — infrastructure (databases): must be healthy before services start.
@@ -36,10 +51,16 @@ postgresql:
     # sha256 for ghcr.io/cloudnative-pg/postgresql:18.2 (linux/amd64), verified 2026-11-30
     digest: "sha256:1bc664e9e551f4ff1f43dc7d7c416162dbdf3ef52d1fab4a203aac50d7773bf3"
   database:
-    name: ocg
+    # The database name comes from global.postgresql.database.
     user: ocg
-    # Secret must contain key "password" for the database owner.
+    # Secret with key "password" for the database owner. Create it before
+    # the install. No service uses this role.
     userSecret: postgres-secret
+  # The roles come from global.postgresql.users. Create each Secret with type
+  # kubernetes.io/basic-auth and the keys "username" (equal to the role name)
+  # and "password". Label each Secret cnpg.io/reload=true. Without it,
+  # CloudNativePG ignores password changes. Restart the service pods after a
+  # change. The service reads the same Secret as the role.
   storage:
     size: 10Gi
     storageClass: ""
@@ -72,15 +93,12 @@ data-ingestion:
     type: ClusterIP
     port: 8080
   database:
-    # CloudNativePG names the primary RW service <release>-postgresql-rw
-    host: ocg-postgresql-rw
+    # host is empty on purpose: the chart uses "<release>-postgresql-rw".
+    # The database, user and password Secret come from global.postgresql.
     port: 5432
-    name: ocg
-    user: ocg
-    sslmode: disable
+    sslmode: require
     maxconns: 10
     passwordSecret:
-      name: postgres-secret
       key: password
   telemetryStore:
     baseURL: "http://ocg-telemetry-store:8080"
@@ -97,15 +115,12 @@ telemetry-store:
 inventory-store:
   enabled: true
   database:
-    # CloudNativePG names the primary RW service <release>-postgresql-rw
-    host: ocg-postgresql-rw
+    # host is empty on purpose: the chart uses "<release>-postgresql-rw".
+    # The database, user and password Secret come from global.postgresql.
     port: 5432
-    name: ocg
-    user: ocg
     sslmode: require
     maxconns: 25
     passwordSecret:
-      name: postgres-secret
       key: password
 
 doris:

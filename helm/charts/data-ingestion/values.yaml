@@ -43,13 +43,18 @@ tls:
 
 # PostgreSQL outbox connection
 database:
+  # Empty uses the in-release CloudNativePG Service "<release>-postgresql-rw".
+  # Set it to use an external PostgreSQL server.
   host: ""
   port: 5432
-  name: ocg
-  user: ocg
+  # Empty uses global.postgresql.database, then "ocg".
+  name: ""
+  # Empty uses global.postgresql.users.data-ingestion.name.
+  user: ""
   sslmode: require
   maxconns: 10
   passwordSecret:
+    # Empty uses global.postgresql.users.data-ingestion.passwordSecret.
     name: ""
     key: password
 

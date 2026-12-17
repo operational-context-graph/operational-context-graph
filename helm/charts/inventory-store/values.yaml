@@ -30,13 +30,18 @@ securityContext:
 # PostgreSQL connection settings. The password is never set here; it is read
 # from a Kubernetes Secret via passwordSecret.
 database:
+  # Empty uses the in-release CloudNativePG Service "<release>-postgresql-rw".
+  # Set it to use an external PostgreSQL server.
   host: ""
   port: 5432
-  name: ocg
-  user: ocg
+  # Empty uses global.postgresql.database, then "ocg".
+  name: ""
+  # Empty uses global.postgresql.users.inventory-store.name.
+  user: ""
   sslmode: require
   maxconns: 25
   passwordSecret:
+    # Empty uses global.postgresql.users.inventory-store.passwordSecret.
     name: ""
     key: password
 

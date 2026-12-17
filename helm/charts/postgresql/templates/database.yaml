@@ -1,0 +1,42 @@
+{{- $roles := include "postgresql.roles" . | fromJsonArray -}}
+{{- if and .Values.enabled $roles -}}
+{{- /*
+  Grants the service roles access to the database that the Cluster bootstraps.
+  The database owner keeps ownership. Each role may connect and create tables
+  in the public schema, because PostgreSQL 15 and later no longer grants CREATE
+  on public to ordinary roles. Each service migrates and owns its own tables.
+*/ -}}
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: {{ .Release.Name }}-postgresql-db
+  labels:
+    app.kubernetes.io/name: postgresql
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  {{- with .Values.customAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  cluster:
+    name: {{ .Release.Name }}-postgresql
+  name: {{ include "postgresql.database" . }}
+  owner: {{ .Values.database.user }}
+  ensure: present
+  # Keep the data if this resource is deleted.
+  databaseReclaimPolicy: retain
+  permissions:
+    connect:
+      {{- range $roles }}
+      - name: {{ .name }}
+      {{- end }}
+  schemas:
+    - name: public
+      ensure: present
+      permissions:
+        create:
+          {{- range $roles }}
+          - name: {{ .name }}
+          {{- end }}
+{{- end }}

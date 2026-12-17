@@ -46,3 +46,24 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
 {{- end -}}
 {{- end -}}
+
+{{/* PostgreSQL host. Defaults to the CloudNativePG read-write Service of this release. */}}
+{{- define "data-ingestion.dbHost" -}}
+{{- default (printf "%s-postgresql-rw" .Release.Name) .Values.database.host -}}
+{{- end -}}
+
+{{/* Database name. database.name wins, then global.postgresql.database, then "ocg". */}}
+{{- define "data-ingestion.dbName" -}}
+{{- .Values.database.name | default (dig "postgresql" "database" "ocg" (.Values.global | default dict)) -}}
+{{- end -}}
+
+{{/* Role name. database.user wins, then global.postgresql.users.data-ingestion.name. */}}
+{{- define "data-ingestion.dbUser" -}}
+{{- .Values.database.user | default (dig "postgresql" "users" .Chart.Name "name" "" (.Values.global | default dict)) | required "database.user or global.postgresql.users.data-ingestion.name is required" -}}
+{{- end -}}
+
+{{/* Password Secret. passwordSecret.name wins, then global.postgresql.users.data-ingestion.passwordSecret. */}}
+{{- define "data-ingestion.dbPasswordSecret" -}}
+{{- .Values.database.passwordSecret.name | default (dig "postgresql" "users" .Chart.Name "passwordSecret" "" (.Values.global | default dict)) | required "database.passwordSecret.name or global.postgresql.users.data-ingestion.passwordSecret is required" -}}
+{{- end -}}
+

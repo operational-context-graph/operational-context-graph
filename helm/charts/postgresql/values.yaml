@@ -11,11 +11,23 @@ image:
   digest: "sha256:1bc664e9e551f4ff1f43dc7d7c416162dbdf3ef52d1fab4a203aac50d7773bf3"
 
 database:
-  name: ocg
+  # Empty uses global.postgresql.database, then "ocg".
+  name: ""
   user: ocg
   # Name of the Secret with key "password" for the database owner.
   # CloudNativePG creates the user and sets the password from this secret.
   userSecret: postgres-secret
+
+# One login role per service. Leave this empty to take the roles from
+# global.postgresql.users, which the service charts read too. Set it only to
+# override that list. Each entry has a name and passwordSecret.
+# CloudNativePG creates each role, keeps its password in sync with the Secret,
+# and grants it access to the database.
+# Create each Secret before the install, with type kubernetes.io/basic-auth
+# and the keys "username" (equal to the role name) and "password".
+# Label each Secret cnpg.io/reload=true. Without it, CloudNativePG ignores
+# password changes. Restart the service pods after a change.
+roles: []
 
 storage:
   size: 10Gi
