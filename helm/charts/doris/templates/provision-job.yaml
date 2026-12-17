@@ -56,6 +56,14 @@ else
   echo "root password was already set"
 fi
 
+# 3b. Doris also ships a built-in "admin" user that has no password. Give it
+#     the root password, so it cannot be used to bypass the root password.
+#     Skip it if this Doris version has no such user.
+if echo "SHOW ALL GRANTS" | sql_root "$ROOT_AUTH" | grep -q "^'admin'@'%'"; then
+  echo "SET PASSWORD FOR 'admin'@'%' = PASSWORD('${ROOT_PASSWORD}');" | sql_root "$ROOT_AUTH"
+  echo "set the password of the built-in admin user"
+fi
+
 # 4. Create the database.
 echo "CREATE DATABASE IF NOT EXISTS \`${DATABASE}\`;" | sql_root "$ROOT_AUTH"
 

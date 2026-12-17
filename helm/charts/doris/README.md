@@ -20,6 +20,7 @@ The Job runs the SQL against the FE service `<release>-doris-fe-service` on port
 1. **Validate.** The Job checks the database and user names. It rejects passwords with characters outside the allowed set (see Secrets).
 2. **Wait.** The Job polls the FE with `SHOW DATABASES` until it answers. This check needs no BE.
 3. **Set the root password.** On the first run, `root` has no password. The Job sets it from `provisioning.adminSecret`. Later runs find it already set.
+   Doris also ships a built-in `admin` user with no password. The Job gives it the same password as `root`, so it cannot bypass the root password.
 4. **Create the database.** `CREATE DATABASE IF NOT EXISTS`.
 5. **Create each user.** The Job creates the user if it is missing. It then sets the password again, so a rotation applies.
 6. **Grant.** Each user gets `ALL` on its own database only. Doris expands this to select, load, alter, create, drop, and show-view rights. The grant is not global, and the user cannot create other databases.
