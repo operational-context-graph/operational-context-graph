@@ -10,7 +10,11 @@ decode it with fromJsonArray.
 */}}
 {{- define "postgresql.roles" -}}
 {{- if .Values.roles -}}
-{{- toJson .Values.roles -}}
+{{- $out := list -}}
+{{- range $i, $r := .Values.roles -}}
+{{- $out = append $out (dict "name" (required (printf "roles[%d].name is required" $i) $r.name) "passwordSecret" (required (printf "roles[%d].passwordSecret is required" $i) $r.passwordSecret)) -}}
+{{- end -}}
+{{- toJson $out -}}
 {{- else -}}
 {{- $out := list -}}
 {{- range $key, $u := (dig "postgresql" "users" (dict) (.Values.global | default dict)) -}}

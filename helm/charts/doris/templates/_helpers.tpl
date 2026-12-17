@@ -18,7 +18,11 @@ it with fromJsonArray.
 */}}
 {{- define "doris.users" -}}
 {{- if .Values.provisioning.users -}}
-{{- toJson .Values.provisioning.users -}}
+{{- $out := list -}}
+{{- range $i, $u := .Values.provisioning.users -}}
+{{- $out = append $out (dict "name" (required (printf "provisioning.users[%d].name is required" $i) $u.name) "passwordSecret" (required (printf "provisioning.users[%d].passwordSecret is required" $i) $u.passwordSecret)) -}}
+{{- end -}}
+{{- toJson $out -}}
 {{- else -}}
 {{- $out := list -}}
 {{- range $key, $u := (dig "doris" "users" (dict) (.Values.global | default dict)) -}}
