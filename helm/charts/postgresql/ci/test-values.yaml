@@ -1,0 +1,8 @@
+# Exercise the managed roles and the Database resource.
+database:
+  name: ci_db
+roles:
+  - name: ci_role_a
+    passwordSecret: ci-secret-a
+  - name: ci_role_b
+    passwordSecret: ci-secret-b

@@ -40,6 +40,8 @@ feSpec:
     enable_fqdn_mode = true
 
 beSpec:
+  # Used only when global.doris.beReplicas is unset. That value wins, so the
+  # BE count and the telemetry-store replication number cannot disagree.
   replicas: 1
   image: apache/doris:be-4.1.4@sha256:08c139f3d0ec45090a5214fd76f19f84b871d05f1a2db83b5e35a85c193617b2
   requests:

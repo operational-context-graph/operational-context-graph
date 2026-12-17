@@ -1,1 +1,6 @@
-# No required values.
+# Exercise the provisioning Job and the NetworkPolicy.
+provisioning:
+  database: ci_db
+  users:
+    - name: ci_user
+      passwordSecret: ci-secret

@@ -68,7 +68,9 @@ helm upgrade ocg helm/ -n <namespace> --reuse-values \
   --set doris.provisioning.rerunToken=<new-value>
 ```
 
-An upgrade with unchanged inputs creates no new Job.
+An upgrade with unchanged inputs creates no new Job. A new chart version also creates a new Job, because the chart version is part of the name.
+
+The name also covers the script, the timeout, the image and the admin Secret name. The release name is cut to 38 characters in the Job name, because the `job-name` label allows 63.
 
 ## Ordering
 
@@ -78,7 +80,13 @@ The Job is a regular Job, not a Helm hook. A post-install hook cannot work with 
 helm upgrade --install ocg helm/ -n <namespace> --wait --wait-for-jobs --timeout 15m
 ```
 
-A failed Job fails the install. The services retry until the database and user exist. A few init-container restarts on the first install are normal.
+A failed Job fails the install. The failed Job stays in the cluster, and the same command does not run it again. Fix the cause, then delete the Job or change `provisioning.rerunToken`:
+
+```sh
+kubectl delete job -n <namespace> -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=provisioning
+```
+
+Then run the same `helm upgrade` again. The services retry until the database and user exist. A few init-container restarts on the first install are normal.
 
 ## NetworkPolicy
 
@@ -106,4 +114,5 @@ kubectl logs -n <namespace> job/<release>-doris-provision-<checksum>
 | `invalid password for <user>` | The password has a character outside the allowed set. |
 | BE stays `0/1` and logs `Access denied for user 'root'` | `provisioning.enabled` is `false` or the admin Secret has the wrong password. |
 | Operator cannot register BEs | `networkPolicy.operatorNamespace` is wrong. |
+| The same `helm upgrade` fails again after you fixed a Secret | The failed Job still exists. Delete it or change `provisioning.rerunToken`. |
 | BE init container `default-init` fails with exit code 32 | The cluster forbids `swapoff`, as kind does. Set `beSpec.skipDefaultSystemInit=true` and set `vm.max_map_count=2000000` on the node. |

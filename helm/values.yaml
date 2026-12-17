@@ -1,5 +1,6 @@
 # Names that several charts share. Set each name once here. A chart reads its
-# own value first, so a value set on a chart still overrides this.
+# own value first, so a value set on a chart still overrides this. The one
+# exception is the BE count, which global.doris.beReplicas always sets.
 global:
   postgresql:
     # Database that the postgresql chart creates and the services connect to.

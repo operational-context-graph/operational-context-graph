@@ -35,6 +35,20 @@ kubectl annotate clusterrolebinding/doris-operator-rolebinding \
   meta.helm.sh/release-name=ocg --overwrite
 ```
 
+### 2. Install the CloudNativePG operator
+
+The CloudNativePG (CNPG) operator creates the PostgreSQL cluster, the roles and the grants. Install it once per cluster, in version 1.31.0 or later. Older versions cannot grant the service roles access to the database.
+
+```sh
+helm repo add cnpg https://cloudnative-pg.github.io/charts
+helm upgrade --install cnpg cnpg/cloudnative-pg \
+  --version 0.30.0 \
+  --namespace cnpg-system \
+  --create-namespace
+```
+
+Chart version 0.30.0 installs operator 1.31.0.
+
 ## Namespace setup (per environment)
 
 ### 1. Create secrets
@@ -93,6 +107,8 @@ The `doris` subchart runs a provisioning Job. It waits for the Doris FE, sets th
 
 The services start at the same time and retry until the database, users and grants exist. A few init-container restarts during the first install are normal.
 
+If the Job fails, the install fails and the running services stay up. The failed Job stays in the cluster, and the same command does not run it again. Fix the cause, then delete the Job or change `doris.provisioning.rerunToken`, and run the command again.
+
 ### Names that several charts share
 
 Set database, user, and Secret names once, under `global` in `helm/values.yaml`:
@@ -114,6 +130,8 @@ helm upgrade ocg helm/ -n <namespace> --reuse-values \
   --set global.doris.users.telemetry-store.passwordSecret=<new-secret>
 ```
 
+The old user keeps its rights and its password, because the chart never drops a user. Remove it by hand when no service uses it. In Doris run `DROP USER '<old-user>'@'%'`. In PostgreSQL run `DROP ROLE <old-role>` after you reassign or drop what it owns.
+
 ### Service URLs
 
 The charts find each other by Service name, built from the release name. You set no URL:
@@ -124,9 +142,19 @@ The charts find each other by Service name, built from the release name. You set
 | `inventory-connector` | `<release>-data-ingestion:9090` |
 | `otelcol` | `<release>-data-ingestion:9090` |
 
-The name follows the Service naming rule of each chart. If a chart sets `fullnameOverride` or `nameOverride`, set the matching URL on the caller: `data-ingestion.telemetryStore.baseURL`, `data-ingestion.inventoryStore.baseURL`, `inventory-connector.grpc.endpoint`, or `otelcol.dataIngestionEndpoint`.
+The name follows the Service naming rule of each chart. The ports are the defaults of the target charts: 8080 for the stores and 9090 for the data-ingestion gRPC port. If a chart sets `fullnameOverride`, `nameOverride` or a different `service.port`, set the matching URL on the caller: `data-ingestion.telemetryStore.baseURL`, `data-ingestion.inventoryStore.baseURL`, `inventory-connector.grpc.endpoint`, or `otelcol.dataIngestionEndpoint`.
 
-### Upgrading from the old telemetry-store values
+### Upgrading from the previous chart
+
+Read this before you upgrade a release that was installed with the previous chart.
+
+- **Do not use `--reuse-values`.** The new `global` values are missing from the old release, so the `required` checks fail. Pass your values file with `-f` instead.
+- **The services use their own roles.** `inventory-store` and `data-ingestion` no longer connect as the owner role `ocg` with `postgres-secret`. Create the two role Secrets first, as the Secrets section shows. Tables that the owner role created stay owned by `ocg`, and the new roles cannot read them. Move each table with `ALTER TABLE <table> OWNER TO <role>`.
+- **`data-ingestion` now uses `sslmode=require`.** It was `disable`. An external PostgreSQL without TLS needs `data-ingestion.database.sslmode=disable` again.
+- **The Doris replication number follows the BE count.** The default was `3`. It is now the BE count, at most 3. A standalone `telemetry-store` against three BEs needs `env.DORIS_REPLICATION_NUM=3`.
+- **The telemetry-store Secret values are gone.** See below.
+
+#### The old telemetry-store values
 
 The values `dorisSecretName`, `dorisReadSecretName` and `dorisMigratorSecretName` no longer exist. The chart builds the connection strings itself. Delete the three `telemetry-store-doris-*` Secrets after the upgrade. The user and Secret names now come from `global.doris.users.telemetry-store`, so you set nothing on the telemetry-store chart.
 
@@ -148,7 +176,7 @@ kubectl rollout restart deployment -n <namespace> -l app.kubernetes.io/instance=
 
 ### Doris size
 
-Set `global.doris.beReplicas` to the number of Doris BEs. The chart creates that many BEs, and telemetry-store uses the same number, at most 3, as the table replication number. Doris cannot create a table with more replicas than BEs. Set `telemetry-store.env.DORIS_REPLICATION_NUM` only to override it.
+Set `global.doris.beReplicas` to the number of Doris BEs. The chart creates that many BEs, and telemetry-store uses the same number, at most 3, as the table replication number. This is the one value where `global` wins over the chart: `doris.beSpec.replicas` applies only when `global.doris.beReplicas` is unset, so the two cannot disagree. Doris cannot create a table with more replicas than BEs. Set `telemetry-store.env.DORIS_REPLICATION_NUM` only to override it.
 
 ## Brownfield CD system integration (ArgoCD, Flux)
 

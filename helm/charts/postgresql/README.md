@@ -2,7 +2,7 @@
 
 This subchart owns the CloudNativePG (CNPG) `Cluster` for the relational store. It also declares the service roles and their grants.
 
-The CNPG operator MUST be installed first. The operator creates roles and grants from Kubernetes resources.
+The CNPG operator MUST be installed first, in version 1.31.0 or later. Older versions have no `permissions` field in the `Database` resource. The grants are then missing, and every migration fails with `permission denied for schema public`. The operator creates roles and grants from Kubernetes resources.
 
 ## What the chart creates
 
