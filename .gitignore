@@ -4,6 +4,7 @@ vendor/
 *.exe
 *.exe~
 *.test
+*.out
 coverage/
 go.work
 go.work.sum
@@ -111,6 +112,7 @@ Thumbs.db
 *.key
 *.p12
 *.pfx
+*.kubeconfig
 
 # Terraform
 .terraform/

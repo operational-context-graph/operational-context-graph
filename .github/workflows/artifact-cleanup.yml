@@ -28,6 +28,7 @@ jobs:
           - inventory-store
           - telemetry-store
           - inventory-connector
+          - greenhouse-connector
     steps:
       - name: Delete dev versions older than 7 days
         env:

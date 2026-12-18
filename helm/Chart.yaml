@@ -29,6 +29,10 @@ dependencies:
     version: 0.0.1
     repository: file://charts/inventory-connector
     condition: inventory-connector.enabled
+  - name: greenhouse-connector
+    version: 0.0.1
+    repository: file://charts/greenhouse-connector
+    condition: greenhouse-connector.enabled
   - name: doris
     version: 0.0.1
     repository: file://charts/doris

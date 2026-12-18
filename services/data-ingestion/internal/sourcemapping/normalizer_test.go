@@ -138,6 +138,45 @@ func TestNormalizeOctobusLog(t *testing.T) {
 	assertSnapshot(t, records[0].Payload, td("canonical_octobus_logs"))
 }
 
+// TestNormalizeGreenhouseCluster: Cluster without netbox annotation → one canonical_greenhouse_cluster record.
+func TestNormalizeGreenhouseCluster(t *testing.T) {
+	records := normalize(t, "greenhouse.Cluster", inputBase+"greenhouse_cluster.json")
+
+	if len(records) != 1 {
+		t.Fatalf("want 1 record, got %d", len(records))
+	}
+	if records[0].Schema.LogicalArtifactType != "canonical_greenhouse_cluster" {
+		t.Fatalf("want canonical_greenhouse_cluster, got %s", records[0].Schema.LogicalArtifactType)
+	}
+	assertSnapshot(t, records[0].Payload, td("canonical_greenhouse_cluster"))
+}
+
+// TestNormalizeGreenhouseClusterRunsOn: Cluster with netbox annotation → canonical_greenhouse_cluster + RUNS_ON edge.
+func TestNormalizeGreenhouseClusterRunsOn(t *testing.T) {
+	records := normalize(t, "greenhouse.Cluster", inputBase+"greenhouse_cluster_with_netbox.json")
+
+	byType := make(map[string]ingest.IngestRecord)
+	for _, r := range records {
+		byType[r.Schema.LogicalArtifactType] = r
+	}
+
+	if len(records) != 2 {
+		t.Fatalf("want 2 records, got %d: %v", len(records), keys(byType))
+	}
+
+	cluster, ok := byType["canonical_greenhouse_cluster"]
+	if !ok {
+		t.Fatal("missing canonical_greenhouse_cluster record")
+	}
+	assertSnapshot(t, cluster.Payload, td("canonical_greenhouse_cluster"))
+
+	edge, ok := byType["canonical_relation"]
+	if !ok {
+		t.Fatal("missing canonical_relation record")
+	}
+	assertSnapshot(t, edge.Payload, td("canonical_relation_runs_on"))
+}
+
 func TestNormalizeUnknownSchema(t *testing.T) {
 	stub := &sourcemapping.Stub{}
 	_, err := stub.Normalize(context.Background(), ingest.SourceMapping{}, ingest.IngestRecord{

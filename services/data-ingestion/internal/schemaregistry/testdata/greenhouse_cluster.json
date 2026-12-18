@@ -1,0 +1,30 @@
+{
+  "apiVersion": "greenhouse.sap/v1alpha1",
+  "kind": "Cluster",
+  "metadata": {
+    "name": "my-cluster",
+    "namespace": "my-org",
+    "creationTimestamp": "2026-01-15T10:00:00Z"
+  },
+  "spec": {
+    "accessMode": "direct"
+  },
+  "status": {
+    "kubernetesVersion": "1.29.3",
+    "bearerTokenExpirationTimestamp": "2026-01-16T10:00:00Z",
+    "nodes": {
+      "total": 3,
+      "ready": 3,
+      "notReady": []
+    },
+    "statusConditions": {
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "True",
+          "lastTransitionTime": "2026-01-15T10:05:00Z"
+        }
+      ]
+    }
+  }
+}

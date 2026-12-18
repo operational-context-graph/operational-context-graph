@@ -1,0 +1,26 @@
+{
+  "artifact_type": "Cluster",
+  "created_at_source": "2026-01-15T10:00:00Z",
+  "extensions": {
+    "access_mode": "direct",
+    "bearer_token_expiration": "2026-01-16T10:00:00Z",
+    "conditions": [
+      {
+        "lastTransitionTime": "2026-01-15T10:05:00Z",
+        "status": "True",
+        "type": "Ready"
+      }
+    ],
+    "kubernetes_version": "1.29.3",
+    "mode": "",
+    "namespace": "my-org",
+    "nodes_not_ready": [],
+    "nodes_ready": 3,
+    "nodes_total": 3,
+    "ready": "True"
+  },
+  "iri": "urn:ocg:greenhouse/cluster/my-org/my-cluster",
+  "name": "my-cluster",
+  "source_id": "my-org/my-cluster",
+  "source_system": "greenhouse"
+}

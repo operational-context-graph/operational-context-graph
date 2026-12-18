@@ -1,0 +1,15 @@
+{
+  "artifact_type": "RUNS_ON",
+  "extensions": {},
+  "source_iri": "urn:ocg:greenhouse/cluster/my-org/my-cluster",
+  "source_key": [
+    "greenhouse",
+    "my-org/my-cluster"
+  ],
+  "source_system": "greenhouse",
+  "target_iri": "urn:ocg:asset/netbox/netboxid-12345",
+  "target_key": [
+    "netbox",
+    "12345"
+  ]
+}
