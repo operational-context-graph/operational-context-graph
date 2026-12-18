@@ -100,14 +100,18 @@ kubectl create secret generic netbox-token \
 helm upgrade --install ocg helm/ \
   --namespace <namespace> \
   --create-namespace \
-  --wait --wait-for-jobs --timeout 15m
+  --timeout 20m
 ```
 
-The `doris` subchart runs a provisioning Job. It waits for the Doris FE, sets the `root` password from `doris-admin-secret`, creates the database `ocg` and the user `ocg_telemetry`, and grants that user rights on `ocg` only. The Job is safe to run again.
+The `doris` subchart runs a provisioning Job as a Helm hook (`post-install,post-upgrade`). The Job waits for the Doris FE. It sets the `root` password from `doris-admin-secret`. It creates the database `ocg` and the user `ocg_telemetry`. It grants that user rights on `ocg` only. The Job is safe to run again.
+
+Do not use `--wait`. Helm would wait for the services before it runs the hook, and the services wait for the Job.
+
+Helm waits for the hook Job by itself, up to `--timeout`. Set `--timeout` above `doris.provisioning.timeoutSeconds`. Without `--wait`, the command returns when the Job is done, not when every pod is ready. Check the pods with `kubectl get pods`.
 
 The services start at the same time and retry until the database, users and grants exist. A few init-container restarts during the first install are normal.
 
-If the Job fails, the install fails and the running services stay up. The failed Job stays in the cluster, and the same command does not run it again. Fix the cause, then delete the Job or change `doris.provisioning.rerunToken`, and run the command again.
+If the Job fails, the install fails and the running services stay up. The failed Job stays in the cluster for its log. Fix the cause and run the same command again. Helm deletes the failed Job first. The hook Job is not in the release manifest. `helm uninstall` does not remove a failed Job, so delete it yourself.
 
 ### Names that several charts share
 
@@ -160,12 +164,14 @@ The values `dorisSecretName`, `dorisReadSecretName` and `dorisMigratorSecretName
 
 ### Rotate a password
 
-Update the Secret, then change `provisioning.rerunToken` for Doris, or restart the pods for PostgreSQL:
+Update the Secret, then run `helm upgrade` for Doris, because the hook Job runs again. Restart the pods for PostgreSQL:
 
 ```sh
-helm upgrade ocg helm/ -n <namespace> --reuse-values --set doris.provisioning.rerunToken=<new-value>
+helm upgrade ocg helm/ -n <namespace> --reuse-values --timeout 20m
 kubectl rollout restart deployment -n <namespace> -l app.kubernetes.io/instance=ocg
 ```
+
+Rotating the Doris `root` password alone fails with "FE not ready in time". The Job tries the new password, then an empty one, and `root` still has the old one. Set the new password in Doris first, then update the Secret and upgrade.
 
 ### Doris access notes
 

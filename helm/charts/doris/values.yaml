@@ -88,8 +88,8 @@ beSpec:
 
 # Provisioning creates the Doris database, the service users and their grants.
 # The Doris operator does not do this. A Job runs the SQL against the FE and
-# is safe to run again. A changed database, user or Secret name creates a new
-# Job. To apply a rotated password, change rerunToken.
+# is safe to run again. It is a Helm hook that runs after every install and
+# upgrade, so a rotated password applies on the next upgrade.
 provisioning:
   enabled: true
   # Secret for the Doris root user, with type kubernetes.io/basic-auth and the
@@ -107,8 +107,6 @@ provisioning:
   # The Job rejects other characters, because telemetry-store parses the
   # password inside a connection string.
   users: []
-  # Give the Job a new value to run it again, for example after a rotation.
-  rerunToken: ""
   # Give up after this many seconds if the FE does not become ready.
   timeoutSeconds: 900
 

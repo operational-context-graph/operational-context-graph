@@ -17,7 +17,11 @@ The Doris operator MUST be installed first. The operator cannot create databases
 
 The Job runs the SQL against the FE service `<release>-doris-fe-service` on port 9030. It uses the FE image, which includes the `mysql` client.
 
-1. **Validate.** The Job checks the database and user names. It rejects passwords with characters outside the allowed set (see Secrets).
+1. **Validate.** The Job checks every input before it changes anything. It rejects:
+   - a database name that is a system database (`information_schema`, `mysql`, `__internal_schema`);
+   - a user named `root` or `admin`, or a user name that appears twice;
+   - a user password that equals the root password;
+   - a password with characters outside the allowed set (see Secrets).
 2. **Wait.** The Job polls the FE with `SHOW DATABASES` until it answers. This check needs no BE.
 3. **Set the root password.** On the first run, `root` has no password. The Job sets it from `provisioning.adminSecret`. Later runs find it already set.
    Doris also ships a built-in `admin` user with no password. The Job gives it the same password as `root`, so it cannot bypass the root password.
@@ -40,6 +44,8 @@ The operator and the BEs log in with the admin Secret through `spec.authSecret`.
 
 Passwords MUST use only `A-Z a-z 0-9 . _ ~ ! * ( ) + , ; : = &` and `-`. Telemetry-store reads the password inside a connection string and parses it as a URL. Other characters fail to parse, and `%41` silently becomes `A`. The Job rejects them before it changes anything.
 
+The character list comes from telemetry-store, and it also keeps quote and backslash out of SQL. The Job escapes every password and user name as a SQL string too, as a second layer. That escaping is not yet tested against a live Doris FE, so keep the list as it is.
+
 ## Values
 
 | Value | Default | Meaning |
@@ -48,7 +54,6 @@ Passwords MUST use only `A-Z a-z 0-9 . _ ~ ! * ( ) + , ; : = &` and `-`. Telemet
 | `provisioning.adminSecret` | `doris-admin-secret` | Secret for the `root` user. |
 | `provisioning.database` | `""` | Database to create. Empty uses `global.doris.database`, then `ocg`. Use letters, digits, and underscore. |
 | `provisioning.users` | `[]` | List of `name` and `passwordSecret`. Empty uses `global.doris.users`. |
-| `provisioning.rerunToken` | `""` | Change it to run the Job again. |
 | `provisioning.timeoutSeconds` | `900` | Time to wait for the FE. |
 | `networkPolicy.enabled` | `true` | Create the NetworkPolicy. |
 | `networkPolicy.operatorNamespace` | `doris-operator` | Namespace of the operator. |
@@ -58,36 +63,25 @@ Passwords MUST use only `A-Z a-z 0-9 . _ ~ ! * ( ) + , ; : = &` and `-`. Telemet
 
 Telemetry-store reads the same `global.doris` values, so the database and user names stay in step.
 
-## Job naming and rerun
+## Hook and rerun
 
-A Job spec is immutable. The Job name ends with a checksum of its inputs: database, users, Secret names, FE image, and `rerunToken`. A changed input creates a new Job, and Helm removes the old one.
+The Job is a Helm hook (`post-install,post-upgrade`). Helm creates it after the other resources. It does this on every install and upgrade, so the script runs again each time. This applies a rotated password: update the Secret, then run `helm upgrade`.
 
-Helm cannot see Secret contents. To apply a rotated password, update the Secret and change `provisioning.rerunToken`:
+Helm deletes the old Job before it creates the next one. It also deletes a Job that succeeded. A failed Job stays in the cluster so you can read its log. The hook Job is not in the release manifest. `helm uninstall` does not remove a failed Job, so delete it yourself.
 
-```sh
-helm upgrade ocg helm/ -n <namespace> --reuse-values \
-  --set doris.provisioning.rerunToken=<new-value>
-```
-
-An upgrade with unchanged inputs creates no new Job. A new chart version also creates a new Job, because the chart version is part of the name.
-
-The name also covers the script, the timeout, the image and the admin Secret name. The release name is cut to 38 characters in the Job name, because the `job-name` label allows 63.
+The release name is cut to 45 characters in the Job name, because the `job-name` label allows 63.
 
 ## Ordering
 
-The Job is a regular Job, not a Helm hook. A post-install hook cannot work with `--wait`, because the services wait for the database. Install with `--wait --wait-for-jobs`:
+Install without `--wait`. Helm waits for all resources to be ready before it runs a post hook. The services wait for the database, so `--wait` would stall until the timeout. Helm waits for the hook Job by itself, up to `--timeout`:
 
 ```sh
-helm upgrade --install ocg helm/ -n <namespace> --wait --wait-for-jobs --timeout 15m
+helm upgrade --install ocg helm/ -n <namespace> --timeout 20m
 ```
 
-A failed Job fails the install. The failed Job stays in the cluster, and the same command does not run it again. Fix the cause, then delete the Job or change `provisioning.rerunToken`:
+Set `--timeout` above `provisioning.timeoutSeconds`. A failed Job fails the install or upgrade. The running services stay up. Fix the cause and run the same command again. Helm deletes the failed Job first.
 
-```sh
-kubectl delete job -n <namespace> -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=provisioning
-```
-
-Then run the same `helm upgrade` again. The services retry until the database and user exist. A few init-container restarts on the first install are normal.
+The services retry until the database and user exist. A few init-container restarts on the first install are normal. Without `--wait`, the command returns when the Job is done, not when every pod is ready. Check the pods with `kubectl get pods`.
 
 ## NetworkPolicy
 
@@ -103,10 +97,10 @@ The policy narrows the time before the Job sets the root password. It does not r
 
 ## Troubleshooting
 
-Read the Job log. It never prints passwords.
+Read the log of a failed Job. Helm deletes a Job that succeeded. The log never prints passwords.
 
 ```sh
-kubectl logs -n <namespace> job/<release>-doris-provision-<checksum>
+kubectl logs -n <namespace> job/<release>-doris-provision
 ```
 
 | Symptom | Likely cause |
@@ -115,5 +109,5 @@ kubectl logs -n <namespace> job/<release>-doris-provision-<checksum>
 | `invalid password for <user>` | The password has a character outside the allowed set. |
 | BE stays `0/1` and logs `Access denied for user 'root'` | `provisioning.enabled` is `false` or the admin Secret has the wrong password. |
 | Operator cannot register BEs | `networkPolicy.operatorNamespace` is wrong. |
-| The same `helm upgrade` fails again after you fixed a Secret | The failed Job still exists. Delete it or change `provisioning.rerunToken`. |
+| `helm upgrade` stalls and then fails with "context deadline exceeded" | `--timeout` is shorter than the time the FE needs. Raise it. Do not use `--wait`. |
 | BE init container `default-init` fails with exit code 32 | The cluster forbids `swapoff`, as kind does. Set `beSpec.skipDefaultSystemInit=true` and set `vm.max_map_count=2000000` on the node. |

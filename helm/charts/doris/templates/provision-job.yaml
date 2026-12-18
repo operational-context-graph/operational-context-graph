@@ -1,6 +1,6 @@
 {{- /*
-The provisioning script. It is a named template so that the Job name can include
-a hash of it: a Job spec is immutable, so a changed script needs a new Job.
+The provisioning script. The Job is a Helm hook, so Helm creates it on every
+install and upgrade, waits for it, and fails the release if it fails.
 */ -}}
 {{- define "doris.provisionScript" -}}
 set -eu
@@ -8,9 +8,32 @@ set -eu
 
 # Names go into SQL, so allow only safe characters.
 valid_name() { [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "invalid name: $1" >&2; exit 1; }; }
-# Passwords go into SQL string literals and into connection strings
-# that telemetry-store parses as a URL. Allow only characters that
-# survive both. The message never prints the password.
+# The database is granted to a service user, so it MUST NOT be a system database.
+valid_database() {
+  valid_name "$1"
+  case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
+    information_schema|mysql|__internal_schema)
+      echo "invalid database: $1 is a system database" >&2; exit 1 ;;
+  esac
+}
+# A service user MUST NOT be root or admin: the Job would replace the password
+# of that account. A name MUST NOT repeat: the second entry would replace the
+# password of the first.
+SEEN_USERS=" "
+valid_user() {
+  valid_name "$1"
+  case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
+    root|admin) echo "invalid user: $1 is a reserved account" >&2; exit 1 ;;
+  esac
+  case "$SEEN_USERS" in
+    *" $1 "*) echo "invalid user: $1 is listed twice" >&2; exit 1 ;;
+  esac
+  SEEN_USERS="${SEEN_USERS}$1 "
+}
+# Passwords go into connection strings that telemetry-store parses as a URL.
+# Allow only characters that survive that. The list also keeps quote and
+# backslash out of SQL. sql_literal escapes every value as well, as a second
+# layer. It is not tested against a live FE, so the list stays the main control.
 valid_password() {
   local re='^[A-Za-z0-9._~!*()+,;:=&-]+$'
   [[ "$1" =~ $re ]] || {
@@ -18,17 +41,38 @@ valid_password() {
     exit 1
   }
 }
+# A service password MUST differ from the root password, which also protects
+# the built-in admin user.
+distinct_password() {
+  [ "$1" != "$ROOT_PASSWORD" ] || {
+    echo "invalid password for $2: it MUST differ from the root password" >&2
+    exit 1
+  }
+}
+
+# sql_literal prints $1 as a quoted SQL string. It doubles each single quote and
+# each backslash, because the FE reads backslash as an escape character.
+sql_literal() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\'/\'\'}
+  printf "'%s'" "$s"
+}
 
 # sql_root runs the SQL it reads from stdin as root. $1 is the root
 # password, empty before step 3. Stdin keeps secrets out of arguments.
 sql_root() { MYSQL_PWD="$1" mysql -h "$FE_HOST" -P "$FE_PORT" -u root --connect-timeout=5 -N -B; }
+# sql runs the statement in $2 as root. printf, not echo, so no value is read
+# as an option.
+sql() { printf '%s\n' "$2" | sql_root "$1"; }
 
 # 1. Validate every input before any change.
-valid_name "$DATABASE"
+valid_database "$DATABASE"
 valid_password "$ROOT_PASSWORD" root
 {{- range $i, $u := .users }}
-valid_name "$USER_{{ $i }}_NAME"
+valid_user "$USER_{{ $i }}_NAME"
 valid_password "$USER_{{ $i }}_PASSWORD" "$USER_{{ $i }}_NAME"
+distinct_password "$USER_{{ $i }}_PASSWORD" "$USER_{{ $i }}_NAME"
 {{- end }}
 
 # 2. Wait for the FE to accept SQL, and find out which password root
@@ -37,9 +81,9 @@ valid_password "$USER_{{ $i }}_PASSWORD" "$USER_{{ $i }}_NAME"
 ROOT_AUTH=""
 deadline=$(( $(date +%s) + TIMEOUT_SECONDS ))
 while :; do
-  if echo "SHOW DATABASES" | sql_root "$ROOT_PASSWORD" >/dev/null 2>&1; then
+  if sql "$ROOT_PASSWORD" "SHOW DATABASES" >/dev/null 2>&1; then
     ROOT_AUTH="$ROOT_PASSWORD"; break
-  elif echo "SHOW DATABASES" | sql_root "" >/dev/null 2>&1; then
+  elif sql "" "SHOW DATABASES" >/dev/null 2>&1; then
     break
   fi
   [ "$(date +%s)" -lt "$deadline" ] || { echo "FE not ready in time" >&2; exit 1; }
@@ -49,7 +93,7 @@ done
 # 3. Set the root password on the first run. Until then the FE
 #    accepts root without a password, so do this before anything else.
 if [ -z "$ROOT_AUTH" ]; then
-  echo "SET PASSWORD FOR 'root'@'%' = PASSWORD('${ROOT_PASSWORD}');" | sql_root ""
+  sql "" "SET PASSWORD FOR 'root'@'%' = PASSWORD($(sql_literal "$ROOT_PASSWORD"));"
   ROOT_AUTH="$ROOT_PASSWORD"
   echo "set the root password"
 else
@@ -58,23 +102,28 @@ fi
 
 # 3b. Doris also ships a built-in "admin" user that has no password. Give it
 #     the root password, so it cannot be used to bypass the root password.
-#     Skip it if this Doris version has no such user.
-if echo "SHOW ALL GRANTS" | sql_root "$ROOT_AUTH" | grep -q "^'admin'@'%'"; then
-  echo "SET PASSWORD FOR 'admin'@'%' = PASSWORD('${ROOT_PASSWORD}');" | sql_root "$ROOT_AUTH"
+#     Skip it if this Doris version has no such user. Read the grants into a
+#     variable first, so a failed query stops the Job instead of skipping this step.
+GRANTS=$(sql "$ROOT_AUTH" "SHOW ALL GRANTS")
+if printf '%s\n' "$GRANTS" | grep -q "^'admin'@'%'"; then
+  sql "$ROOT_AUTH" "SET PASSWORD FOR 'admin'@'%' = PASSWORD($(sql_literal "$ROOT_PASSWORD"));"
   echo "set the password of the built-in admin user"
 fi
 
 # 4. Create the database.
-echo "CREATE DATABASE IF NOT EXISTS \`${DATABASE}\`;" | sql_root "$ROOT_AUTH"
+sql "$ROOT_AUTH" "CREATE DATABASE IF NOT EXISTS \`${DATABASE}\`;"
 
 # 5. Create each user, set its password again so a rotation applies,
 #    and grant rights on its own database only.
 provision_user() {
-  sql_root "$ROOT_AUTH" <<SQL
-CREATE USER IF NOT EXISTS '$1'@'%' IDENTIFIED BY '$2';
-SET PASSWORD FOR '$1'@'%' = PASSWORD('$2');
-GRANT ALL ON internal.\`${DATABASE}\`.* TO '$1'@'%';
-SQL
+  local u p
+  u=$(sql_literal "$1")
+  p=$(sql_literal "$2")
+  printf '%s\n' \
+    "CREATE USER IF NOT EXISTS ${u}@'%' IDENTIFIED BY ${p};" \
+    "SET PASSWORD FOR ${u}@'%' = PASSWORD(${p});" \
+    "GRANT ALL ON internal.\`${DATABASE}\`.* TO ${u}@'%';" |
+    sql_root "$ROOT_AUTH"
   echo "provisioned user $1"
 }
 {{- range $i, $u := .users }}
@@ -86,27 +135,28 @@ echo "done"
 {{- $p := .Values.provisioning -}}
 {{- $database := include "doris.database" . -}}
 {{- $users := include "doris.users" . | fromJsonArray -}}
-{{- $script := include "doris.provisionScript" (dict "users" $users) -}}
 {{- /*
-The Job name changes with its inputs, because a Job spec is immutable. The hash
-covers everything that reaches the pod: the script, the timeout, the image and
-the chart version. The release name is cut so that the name fits in 63
-characters, which is the limit of the job-name label.
+The release name is cut so that the Job name fits in 63 characters, which is the
+limit of the job-name label.
 */ -}}
-{{- $sum := toJson (list $database $p.adminSecret $users $p.rerunToken .Values.feSpec.image ($p.timeoutSeconds | int) $script .Chart.Version) | sha256sum | trunc 8 -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ .Release.Name | trunc 38 | trimSuffix "-" }}-doris-provision-{{ $sum }}
+  name: {{ .Release.Name | trunc 45 | trimSuffix "-" }}-doris-provision
   labels:
     app.kubernetes.io/name: doris
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/component: provisioning
     app.kubernetes.io/managed-by: {{ .Release.Service }}
-  {{- with .Values.customAnnotations }}
   annotations:
+    # Run after the FE exists. The script waits for the FE to accept SQL.
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "0"
+    # Delete an old Job before a new run. Keep a failed Job so its logs stay.
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    {{- with .Values.customAnnotations }}
     {{- toYaml . | nindent 4 }}
-  {{- end }}
+    {{- end }}
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: {{ add ($p.timeoutSeconds | int) 300 }}
