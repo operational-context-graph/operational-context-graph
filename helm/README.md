@@ -9,8 +9,9 @@ Umbrella chart that deploys the full Operational Context Graph stack into a Kube
 The Doris Operator is a cluster-scoped controller with its own lifecycle. It is not bundled in this chart. Install it once per cluster before deploying OCG:
 
 ```sh
-helm install doris-operator \
-  oci://registry-1.docker.io/selectdb/doris-operator \
+helm repo add doris https://charts.selectdb.com
+helm repo update
+helm install doris-operator doris/doris-operator \
   --version 25.8.0 \
   --namespace doris-operator \
   --create-namespace
