@@ -1,8 +1,9 @@
-# Exercise the managed roles and the Database resource.
+# Exercise the managed roles and one database per role.
 database:
-  name: ci_db
+  name: ci_bootstrap
 roles:
   - name: ci_role_a
     passwordSecret: ci-secret-a
+    database: ci_db_a
   - name: ci_role_b
     passwordSecret: ci-secret-b

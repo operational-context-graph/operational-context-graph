@@ -10,8 +10,10 @@ image:
   # sha256 for ghcr.io/cloudnative-pg/postgresql:18.2 (linux/amd64), verified 2026-11-30
   digest: "sha256:1bc664e9e551f4ff1f43dc7d7c416162dbdf3ef52d1fab4a203aac50d7773bf3"
 
+# Bootstrap database. CloudNativePG needs one. The owner role owns it and no
+# service uses it. Each service role gets its own database, see "roles".
 database:
-  # Empty uses global.postgresql.database, then "ocg".
+  # Empty uses "ocg".
   name: ""
   user: ocg
   # Name of the Secret with key "password" for the database owner.
@@ -22,7 +24,8 @@ database:
 # global.postgresql.users, which the service charts read too. Set it only to
 # override that list. Each entry has a name and passwordSecret.
 # CloudNativePG creates each role, keeps its password in sync with the Secret,
-# and grants it access to the database.
+# and creates one database per role, owned by that role. Each entry may set
+# "database". It defaults to the role name and MUST be unique.
 # Create each Secret before the install, with type kubernetes.io/basic-auth
 # and the keys "username" (equal to the role name) and "password".
 # Label each Secret cnpg.io/reload=true. Without it, CloudNativePG ignores

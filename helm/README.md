@@ -37,7 +37,7 @@ kubectl annotate clusterrolebinding/doris-operator-rolebinding \
 
 ### 2. Install the CloudNativePG operator
 
-The CloudNativePG (CNPG) operator creates the PostgreSQL cluster, the roles and the grants. Install it once per cluster, in version 1.31.0 or later. Older versions cannot grant the service roles access to the database.
+The CloudNativePG (CNPG) operator creates the PostgreSQL cluster, the roles and the databases. Install it once per cluster, in version 1.25.0 or later. The chart was tested with 1.31.0. Older versions have no `Database` resource.
 
 ```sh
 helm repo add cnpg https://cloudnative-pg.github.io/charts
@@ -103,7 +103,7 @@ helm upgrade --install ocg helm/ \
   --timeout 20m
 ```
 
-The `doris` subchart runs a provisioning Job as a Helm hook (`post-install,post-upgrade`). The Job waits for the Doris FE. It sets the `root` password from `doris-admin-secret`. It creates the database `ocg` and the user `ocg_telemetry`. It grants that user rights on `ocg` only. The Job is safe to run again.
+The `doris` subchart runs a provisioning Job as a Helm hook (`post-install,post-upgrade`). The Job waits for the Doris frontend (FE). It sets the `root` password from `doris-admin-secret`. It creates the database `ocg` and the user `ocg_telemetry`. It grants that user rights on `ocg` only. The Job is safe to run again.
 
 Do not use `--wait`. Helm would wait for the services before it runs the hook, and the services wait for the Job.
 
@@ -119,8 +119,7 @@ Set database, user, and Secret names once, under `global` in `helm/values.yaml`:
 
 | Value | Used by |
 | --- | --- |
-| `global.postgresql.database` | `postgresql` creates it. `inventory-store` and `data-ingestion` connect to it. |
-| `global.postgresql.users.<service>` | `postgresql` creates each role. The service named `<service>` uses its entry. |
+| `global.postgresql.users.<service>` | `postgresql` creates each role and its own database. The service named `<service>` uses its entry. `database` is optional and defaults to the role name. |
 | `global.doris.database` | `doris` creates it. `telemetry-store` migrates it. |
 | `global.doris.users.<service>` | `doris` creates each user. `telemetry-store` uses its entry. |
 
@@ -129,7 +128,7 @@ Each entry has a `name` and a `passwordSecret`. A value set on a single chart st
 To rename the Doris user, change one value. Create the new Secret first:
 
 ```sh
-helm upgrade ocg helm/ -n <namespace> --reuse-values \
+helm upgrade ocg helm/ -n <namespace> -f <values file> \
   --set global.doris.users.telemetry-store.name=<new-user> \
   --set global.doris.users.telemetry-store.passwordSecret=<new-secret>
 ```
@@ -153,7 +152,8 @@ The name follows the Service naming rule of each chart. The ports are the defaul
 Read this before you upgrade a release that was installed with the previous chart.
 
 - **Do not use `--reuse-values`.** The new `global` values are missing from the old release, so the `required` checks fail. Pass your values file with `-f` instead.
-- **The services use their own roles.** `inventory-store` and `data-ingestion` no longer connect as the owner role `ocg` with `postgres-secret`. Create the two role Secrets first, as the Secrets section shows. Tables that the owner role created stay owned by `ocg`, and the new roles cannot read them. Move each table with `ALTER TABLE <table> OWNER TO <role>`.
+- **The services use their own roles.** `inventory-store` and `data-ingestion` no longer connect as the owner role `ocg` with `postgres-secret`. Create the two role Secrets first, as the Secrets section shows. Tables that the owner role created stay in the old database. See the next item.
+- **Each PostgreSQL service has its own database.** `inventory-store` uses `ocg_inventory` and `data-ingestion` uses `ocg_ingestion`. The shared `ocg` database and `global.postgresql.database` are gone. The chart does not migrate data, so use a fresh install or copy the data with `pg_dump` and `pg_restore`.
 - **`data-ingestion` now uses `sslmode=require`.** It was `disable`. An external PostgreSQL without TLS needs `data-ingestion.database.sslmode=disable` again.
 - **The Doris replication number follows the BE count.** The default was `3`. It is now the BE count, at most 3. A standalone `telemetry-store` against three BEs needs `env.DORIS_REPLICATION_NUM=3`.
 - **The telemetry-store Secret values are gone.** See below.
@@ -167,7 +167,7 @@ The values `dorisSecretName`, `dorisReadSecretName` and `dorisMigratorSecretName
 Update the Secret, then run `helm upgrade` for Doris, because the hook Job runs again. Restart the pods for PostgreSQL:
 
 ```sh
-helm upgrade ocg helm/ -n <namespace> --reuse-values --timeout 20m
+helm upgrade ocg helm/ -n <namespace> -f <values file> --timeout 20m
 kubectl rollout restart deployment -n <namespace> -l app.kubernetes.io/instance=ocg
 ```
 
@@ -175,8 +175,8 @@ Rotating the Doris `root` password alone fails with "FE not ready in time". The 
 
 ### Doris access notes
 
-- Until the Job sets the password, `root` has none. The NetworkPolicy closes that gap: only the Doris pods, the operator, the provisioning Job and telemetry-store can reach the FE. It works only if your CNI enforces NetworkPolicy.
-- Set `doris.networkPolicy.operatorNamespace` to the namespace of the Doris operator (default `doris-operator`). A wrong value stops the operator from registering BEs. Add other clients with `doris.networkPolicy.extraClients`.
+- Until the Job sets the password, `root` has none. The NetworkPolicy closes that gap. Only these can reach the FE: the Doris pods, the operator, the provisioning Job and telemetry-store. It works only if your CNI enforces NetworkPolicy.
+- Set `doris.networkPolicy.operatorNamespace` to the namespace of the Doris operator (default `doris-operator`). A wrong value stops the operator from registering backends (BEs). Add other clients with `doris.networkPolicy.extraClients`.
 - The operator and the BEs log in with `doris-admin-secret` (`authSecret`). Without it they cannot register once `root` has a password.
 - After the Job runs, `root` needs the admin password from every other pod. The FE pod itself still accepts `root` without a password on the loopback address, so limit `pods/exec` on the FE pod.
 

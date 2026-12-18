@@ -52,9 +52,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- default (printf "%s-postgresql-rw" .Release.Name) .Values.database.host -}}
 {{- end -}}
 
-{{/* Database name. database.name wins, then global.postgresql.database, then "ocg". */}}
+{{/* Database name. database.name wins, then global.postgresql.users.data-ingestion.database, then the role name. */}}
 {{- define "data-ingestion.dbName" -}}
-{{- .Values.database.name | default (dig "postgresql" "database" "ocg" (.Values.global | default dict)) -}}
+{{- .Values.database.name | default (dig "postgresql" "users" .Chart.Name "database" "" (.Values.global | default dict)) | default (include "data-ingestion.dbUser" .) -}}
 {{- end -}}
 
 {{/* Role name. database.user wins, then global.postgresql.users.data-ingestion.name. */}}

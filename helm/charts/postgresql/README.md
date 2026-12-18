@@ -1,29 +1,27 @@
 # postgresql
 
-This subchart owns the CloudNativePG (CNPG) `Cluster` for the relational store. It also declares the service roles and their grants.
+This subchart owns the CloudNativePG (CNPG) `Cluster` for the relational store. It also declares the service roles and one database per role.
 
-The CNPG operator MUST be installed first, in version 1.31.0 or later. Older versions have no `permissions` field in the `Database` resource. The grants are then missing, and every migration fails with `permission denied for schema public`. The operator creates roles and grants from Kubernetes resources.
+The CNPG operator MUST be installed first, in version 1.25.0 or later. The chart was tested with 1.31.0. Older versions have no `Database` resource. The operator creates roles and databases from Kubernetes resources.
 
 ## What the chart creates
 
 | Resource | Purpose |
 | --- | --- |
-| `Cluster` | Runs PostgreSQL. The `initdb` bootstrap creates the database and its owner. |
+| `Cluster` | Runs PostgreSQL. The `initdb` bootstrap creates one bootstrap database and its owner. |
 | `Cluster.spec.managed.roles` | Creates one login role per service and keeps its password in sync. |
-| `Database` | Grants the roles access to the database. |
+| `Database` | One per role. Creates the database and makes the role its owner. |
 
 CNPG exposes the primary at `<release>-postgresql-rw`. The service charts default to this host.
 
 ## Provisioning flow
 
-1. The `Cluster` starts. The bootstrap creates database `database.name`, owned by `database.user`. The owner password comes from `database.userSecret`.
+1. The `Cluster` starts. The bootstrap creates database `database.name`, owned by `database.user`. No service uses it. The owner password comes from `database.userSecret`.
 2. CNPG creates each role in `roles`. It sets the password from the role Secret.
-3. The `Database` resource grants each role `CONNECT` on the database and `CREATE` on the `public` schema.
-4. Each service runs its migrations as its own role. The role owns the tables it creates.
+3. CNPG creates one database per role, named `roles[].database`. It defaults to the role name. The role owns it.
+4. Each service runs its migrations as its own role, in its own database.
 
-PostgreSQL 15 and later does not give ordinary roles `CREATE` on `public`. The grant in step 3 is required.
-
-The services have separate tables and separate migration version tables. One service cannot read the other's tables.
+The owner of a database can create tables in its `public` schema. No extra grants are needed. A role cannot connect to the databases of other roles.
 
 ## Secrets
 
@@ -53,13 +51,15 @@ The service reads the same Secret through its own `database.passwordSecret`. Thi
 
 | Value | Default | Meaning |
 | --- | --- | --- |
-| `database.name` | `""` | Database to bootstrap. Empty uses `global.postgresql.database`, then `ocg`. |
+| `database.name` | `""` | Bootstrap database. Empty uses `ocg`. No service uses it. |
 | `database.user` | `ocg` | Database owner. No service uses it. |
 | `database.userSecret` | `postgres-secret` | Secret for the owner. |
-| `roles` | `[]` | List of `name` and `passwordSecret`. Empty uses `global.postgresql.users`. |
+| `roles` | `[]` | List of `name`, `passwordSecret` and optional `database`. Empty uses `global.postgresql.users`. |
 | `instances` | `1` | PostgreSQL instances. Use 3 or more for high availability. |
 
 If `roles` and `global.postgresql.users` are both empty, the chart creates no managed roles and no `Database` resource.
+
+Each `database` MUST be unique. It MUST NOT equal `database.name`, `postgres`, `template0` or `template1`. The chart fails the render otherwise.
 
 ## Rerun and rotation
 
@@ -82,7 +82,8 @@ The grants arrive a few seconds after the pods start. A service can fail once wi
 ## Limits
 
 - The bootstrap runs once. Changing `database.name` or `database.user` on an existing cluster does not rename anything.
-- The owner `ocg` still owns data from earlier installs. The new roles cannot read it. Move each table with `ALTER TABLE <table> OWNER TO <role>`.
+- Earlier releases kept all tables in one shared database. This chart does not migrate that data. Use a fresh install, or copy the data with `pg_dump` and `pg_restore`.
+- The `Database` resource keeps the data when you delete it (`databaseReclaimPolicy: retain`).
 - Connections use TLS with `sslmode=require`. This encrypts but does not verify the server. The production target is `verify-full`.
 
 ## Troubleshooting
@@ -98,4 +99,4 @@ kubectl get cluster <release>-postgresql -n <namespace> \
 | Role is not listed under `reconciled` | The role Secret is missing or has the wrong type. |
 | `Database` shows `APPLIED false` | A role in `roles` does not exist yet. CNPG retries. |
 | New password rejected after a rotation | The Secret lacks the `cnpg.io/reload=true` label. |
-| `permission denied for schema public` that persists | The `Database` resource is not applied. Check its status. |
+| `database "<name>" does not exist` that persists | The `Database` resource is not applied. Check its status. |

@@ -47,7 +47,8 @@ database:
   # Set it to use an external PostgreSQL server.
   host: ""
   port: 5432
-  # Empty uses global.postgresql.database, then "ocg".
+  # Empty uses global.postgresql.users.data-ingestion.database, then the role name.
+  # Set it when you use an external PostgreSQL server.
   name: ""
   # Empty uses global.postgresql.users.data-ingestion.name.
   user: ""

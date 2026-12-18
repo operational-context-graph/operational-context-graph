@@ -3,17 +3,19 @@
 # exception is the BE count, which global.doris.beReplicas always sets.
 global:
   postgresql:
-    # Database that the postgresql chart creates and the services connect to.
-    database: ocg
-    # One role per service, keyed by the chart name of the service. Create each
-    # Secret before the install (see the README). The postgresql chart creates
-    # the roles. Each service uses its own entry.
+    # One role and one database per service, keyed by the chart name of the
+    # service. Create each Secret before the install (see the README). The
+    # postgresql chart creates the roles and the databases. Each role owns its
+    # database and cannot reach the others. "database" is optional and defaults
+    # to the role name.
     users:
       inventory-store:
         name: ocg_inventory
+        database: ocg_inventory
         passwordSecret: postgres-inventory-secret
       data-ingestion:
         name: ocg_ingestion
+        database: ocg_ingestion
         passwordSecret: postgres-ingestion-secret
   doris:
     # Number of Doris backends (BE). The doris chart creates this many BEs.
@@ -64,7 +66,7 @@ postgresql:
     # sha256 for ghcr.io/cloudnative-pg/postgresql:18.2 (linux/amd64), verified 2026-11-30
     digest: "sha256:1bc664e9e551f4ff1f43dc7d7c416162dbdf3ef52d1fab4a203aac50d7773bf3"
   database:
-    # The database name comes from global.postgresql.database.
+    # Bootstrap database. Empty uses "ocg". No service uses it.
     user: ocg
     # Secret with key "password" for the database owner. Create it before
     # the install. No service uses this role.
