@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://operational-context-graph.dev/schemas/source-mapping-language-0.1.0.json",
+  "title": "Operational Context Graph (OCG) source mapping language v0.1.0",
+  "$comment": "Validators MUST enable format assertions for 'uri'.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "rules"],
+  "if": {"not": {"required": ["forEach"]}},
+  "then": {
+    "properties": {
+      "rules": {"items": {"not": {"required": ["fromItem"]}}}
+    }
+  },
+  "properties": {
+    "$schema": {"$ref": "#/$defs/absoluteUri"},
+    "version": {"const": "0.1.0"},
+    "onMissing": {"enum": ["error", "skip"]},
+    "forEach": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from"],
+      "properties": {
+        "from": {"$ref": "#/$defs/selector"},
+        "when": {"type": "string", "minLength": 1}
+      }
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/rule"}
+    }
+  },
+  "$defs": {
+    "absoluteUri": {
+      "type": "string",
+      "minLength": 1,
+      "format": "uri",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:(?:[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*$",
+      "not": {"pattern": "[\\r\\n\u2028\u2029]"}
+    },
+    "selector": {
+      "type": "string",
+      "pattern": "^\\$(?:\\.(?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*|\\.\\*|\\[\\*\\]|\\[(?:0|[1-9][0-9]*)\\]|\\['(?:[^'\\\\\\x00-\\x1F]|\\\\['bfnrt/\\\\]|\\\\u(?:[0-9A-CEFa-cef][0-9A-Fa-f]{3}|[Dd][0-7][0-9A-Fa-f]{2}|[Dd][89ABab][0-9A-Fa-f]{2}\\\\u[Dd][C-Fc-f][0-9A-Fa-f]{2}))*'\\]|\\[\"(?:[^\"\\\\\\x00-\\x1F]|\\\\[\"bfnrt/\\\\]|\\\\u(?:[0-9A-CEFa-cef][0-9A-Fa-f]{3}|[Dd][0-7][0-9A-Fa-f]{2}|[Dd][89ABab][0-9A-Fa-f]{2}\\\\u[Dd][C-Fc-f][0-9A-Fa-f]{2}))*\"\\])*$",
+      "not": {"pattern": "[\\r\\n]"}
+    },
+    "jsonPointer": {
+      "type": "string",
+      "pattern": "^(?:/(?:[^~/]|~[01])+)+$"
+    },
+    "transformStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-zA-Z0-9]*([-_][a-zA-Z0-9]+)*$"},
+        "args": {"type": "object"}
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target"],
+      "properties": {
+        "target": {"$ref": "#/$defs/jsonPointer"},
+        "value": true,
+        "from": {"$ref": "#/$defs/selector"},
+        "fromItem": {"$ref": "#/$defs/selector"},
+        "cel": {"type": "string", "minLength": 1},
+        "when": {"type": "string", "minLength": 1},
+        "required": {"type": "boolean"},
+        "default": true,
+        "collect": {"type": "boolean"},
+        "transform": {"$ref": "#/$defs/transformStep"},
+        "transformChain": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/transformStep"}
+        }
+      },
+      "oneOf": [
+        {"required": ["value"]},
+        {"required": ["from"]},
+        {"required": ["fromItem"]},
+        {"required": ["cel"]}
+      ],
+      "dependentSchemas": {
+        "required": {"anyOf": [{"required": ["from"]}, {"required": ["fromItem"]}]},
+        "default": {"anyOf": [{"required": ["from"]}, {"required": ["fromItem"]}]},
+        "collect": {"anyOf": [{"required": ["from"]}, {"required": ["fromItem"]}]}
+      },
+      "not": {
+        "anyOf": [
+          {"required": ["default", "collect"]},
+          {"required": ["required", "default"], "properties": {"required": {"const": true}}},
+          {"required": ["required", "collect"], "properties": {"required": {"const": true}}},
+          {"required": ["transform", "transformChain"]}
+        ]
+      }
+    }
+  }
+}

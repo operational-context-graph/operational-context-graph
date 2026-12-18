@@ -261,13 +261,13 @@ without the corresponding resource bytes.
   "id": "example-cmdb-device",
   "sourceSchema": {"id": "example-cmdb-device", "revision": "01K4Q80PQ2J6R0A7KX9N3FHTVE"},
   "engine": {
-    "language": "ocg-dsl",
-    "languageVersion": "1.0.0",
+    "language": "ocg-sml",
+    "languageVersion": "0.1.0",
     "executionProfile": "ocg-custom-transformations"
   },
   "programs": {
     "condition": {
-      "programRef": "example-cmdb-device-condition.ocgdsl",
+      "programRef": "example-cmdb-device-condition.cel",
       "programDigest": "sha-256:2ca92891709e8c758f1ba20f86af44c2cb6540859f8b47d4b26184986f7f87a3"
     },
     "transformations": [

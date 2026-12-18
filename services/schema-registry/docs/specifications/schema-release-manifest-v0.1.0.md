@@ -572,17 +572,17 @@ publisher serializes the same data with JCS before it computes the manifest dige
       },
       "resources": [
         {
-          "name": "example-cmdb-device-condition.ocgdsl",
+          "name": "example-cmdb-device-condition.cel",
           "role": "program",
-          "mediaType": "application/vnd.apeiro.ocg.source-mapping-program.v1+ocgdsl",
+          "mediaType": "text/vnd.apeiro.ocg.cel.v1",
           "digest": "sha-256:2ca92891709e8c758f1ba20f86af44c2cb6540859f8b47d4b26184986f7f87a3",
           "size": 348,
-          "bundlePath": "artifacts/source-mapping/example-cmdb-device/example-cmdb-device-condition.ocgdsl"
+          "bundlePath": "artifacts/source-mapping/example-cmdb-device/example-cmdb-device-condition.cel"
         },
         {
           "name": "example-cmdb-device-location.json",
           "role": "program",
-          "mediaType": "application/vnd.apeiro.ocg.source-mapping-program.v1+json",
+          "mediaType": "application/vnd.apeiro.ocg.sml.v1+json",
           "digest": "sha-256:3ca92891709e8c758f1ba20f86af44c2cb6540859f8b47d4b26184986f7f87a3",
           "size": 1024,
           "bundlePath": "artifacts/source-mapping/example-cmdb-device/example-cmdb-device-location.json"
@@ -590,7 +590,7 @@ publisher serializes the same data with JCS before it computes the manifest dige
         {
           "name": "example-cmdb-device-transformation.json",
           "role": "program",
-          "mediaType": "application/vnd.apeiro.ocg.source-mapping-program.v1+json",
+          "mediaType": "application/vnd.apeiro.ocg.sml.v1+json",
           "digest": "sha-256:1ca92891709e8c758f1ba20f86af44c2cb6540859f8b47d4b26184986f7f87a3",
           "size": 1584,
           "bundlePath": "artifacts/source-mapping/example-cmdb-device/example-cmdb-device-transformation.json"
