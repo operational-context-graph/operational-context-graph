@@ -73,7 +73,8 @@ for pair in inventory:ocg_inventory ingestion:ocg_ingestion; do
     -n <namespace> --overwrite
 done
 
-# Doris root password. The provisioning Job sets it on the first run.
+# Doris root password. Use a long random value. You also pass its two-stage SHA-1
+# hash at install time (see the next step), and the two MUST match.
 kubectl create secret generic doris-admin-secret \
   --type=kubernetes.io/basic-auth \
   --from-literal=username=root \
@@ -97,13 +98,19 @@ kubectl create secret generic netbox-token \
 ### 2. Deploy OCG
 
 ```sh
+# Hash of the Doris root password, as stored in doris-admin-secret.
+DORIS_ROOT_HASH=$(printf '%s' '<doris-root-password>' | openssl dgst -sha1 -binary | openssl dgst -sha1 | awk '{print "*" toupper($NF)}')
+
 helm upgrade --install ocg helm/ \
   --namespace <namespace> \
   --create-namespace \
+  --set "doris.feSpec.initialRootPasswordHash=${DORIS_ROOT_HASH}" \
   --timeout 20m
 ```
 
-The `doris` subchart runs a provisioning Job as a Helm hook (`post-install,post-upgrade`). The Job waits for the Doris frontend (FE). It sets the `root` password from `doris-admin-secret`. It creates the database `ocg` and the user `ocg_telemetry`. It grants that user rights on `ocg` only. The Job is safe to run again.
+The hash gives `root` its password from the first Doris start. The chart stores the hash in a ConfigMap, so use a long random password.
+
+The `doris` subchart runs a provisioning Job as a Helm hook (`post-install,post-upgrade`). The Job waits for the Doris frontend (FE) and logs in as `root` with `doris-admin-secret`. It creates the database `ocg` and the user `ocg_telemetry`. It grants that user rights on `ocg` only. The Job is safe to run again.
 
 Do not use `--wait`. Helm would wait for the services before it runs the hook, and the services wait for the Job.
 
@@ -171,14 +178,14 @@ helm upgrade ocg helm/ -n <namespace> -f <values file> --timeout 20m
 kubectl rollout restart deployment -n <namespace> -l app.kubernetes.io/instance=ocg
 ```
 
-Rotating the Doris `root` password alone fails with "FE not ready in time". The Job tries the new password, then an empty one, and `root` still has the old one. Set the new password in Doris first, then update the Secret and upgrade.
+Rotating the Doris `root` password alone fails with "the FE rejected the root password". The Job logs in with the new Secret password, and `root` still has the old one. Set the new password in Doris first with `SET PASSWORD`. Then update the Secret and `doris.feSpec.initialRootPasswordHash`, and upgrade.
 
 ### Doris access notes
 
-- Until the Job sets the password, `root` has none. The NetworkPolicy closes that gap. Only these can reach the FE: the Doris pods, the operator, the provisioning Job and telemetry-store. It works only if your CNI enforces NetworkPolicy.
+- `root` has its password from the first Doris start (`doris.feSpec.initialRootPasswordHash`). The NetworkPolicy is defense in depth. Only these can reach the FE: the Doris pods, the operator, the provisioning Job and telemetry-store. It works only if your CNI enforces NetworkPolicy.
 - Set `doris.networkPolicy.operatorNamespace` to the namespace of the Doris operator (default `doris-operator`). A wrong value stops the operator from registering backends (BEs). Add other clients with `doris.networkPolicy.extraClients`.
-- The operator and the BEs log in with `doris-admin-secret` (`authSecret`). Without it they cannot register once `root` has a password.
-- After the Job runs, `root` needs the admin password from every other pod. The FE pod itself still accepts `root` without a password on the loopback address, so limit `pods/exec` on the FE pod.
+- The operator and the BEs log in with `doris-admin-secret` (`authSecret`). Without it they cannot register, because `root` has a password.
+- The hash is stored in a ConfigMap. Use a long random root password, and limit who can read ConfigMaps. The FE accepts `root` without a password on the loopback address inside the FE pod, so limit `pods/exec` on that pod.
 
 ### Doris size
 

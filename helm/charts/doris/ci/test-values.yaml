@@ -1,4 +1,7 @@
 # Exercise the provisioning Job and the NetworkPolicy.
+feSpec:
+  # Dummy hash for linting. Never use it in a cluster.
+  initialRootPasswordHash: "*0000000000000000000000000000000000000000"
 provisioning:
   database: ci_db
   users:

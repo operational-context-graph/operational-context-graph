@@ -15,21 +15,38 @@ The Doris operator MUST be installed first. The operator cannot create databases
 
 ## Provisioning flow
 
+Helm checks the database and user names when it renders the chart. A bad name fails `helm install` and `helm template` before any Job runs. The chart rejects:
+
+- a database or user name with characters other than letters, digits, and underscore, or one that starts with a digit;
+- a database that is a system database (`information_schema`, `mysql`, `__internal_schema`);
+- a user named `root` or `admin`, or a user name that appears twice (ignoring case).
+
 The Job runs the SQL against the FE service `<release>-doris-fe-service` on port 9030. It uses the FE image, which includes the `mysql` client.
 
-1. **Validate.** The Job checks every input before it changes anything. It rejects:
-   - a database name that is a system database (`information_schema`, `mysql`, `__internal_schema`);
-   - a user named `root` or `admin`, or a user name that appears twice (ignoring case);
-   - a user password that equals the root password;
-   - a password with characters outside the allowed set (see Secrets).
-2. **Wait.** The Job polls the FE with `SHOW DATABASES` until it answers. This check needs no BE. It retries only while the FE is unreachable. If the FE rejects both the Secret password and an empty password, the Job fails at once.
-3. **Set the root password.** On the first run, `root` has no password. The Job sets it from `provisioning.adminSecret`. Later runs find it already set. The Job does not rotate the root password: it has no old password to log in with. To rotate it, change the password in Doris yourself, then update the Secret.
-   Doris also ships a built-in `admin` user with no password. The Job gives it the same password as `root`, so it cannot bypass the root password.
+1. **Validate passwords.** The Job reads the passwords from Secrets, so it checks them at run time. It rejects a password with characters outside the allowed set (see Secrets). Each service password MUST differ from the root password. The Job does not check this.
+2. **Wait.** The Job logs in as `root` with the admin Secret and runs `SHOW DATABASES` until the FE answers. This check needs no BE. It retries only while the FE is unreachable. If the FE rejects the password (error 1045), the Job fails at once. The Secret does not match the hash (see Root password).
+3. **Secure the admin user.** Doris ships a built-in `admin` user with no password. The `initial_root_password` setting covers `root` only. The Job gives `admin` the root password, so it cannot bypass the root password.
 4. **Create the database.** `CREATE DATABASE IF NOT EXISTS`.
 5. **Create each user.** The Job creates the user if it is missing. It then sets the password again, so a rotation applies.
 6. **Grant.** Each user gets `ALL` on its own database only. Doris expands this to select, load, alter, create, drop, and show-view rights. The grant is not global, and the user cannot create other databases.
 
 Every step is safe to repeat.
+
+## Root password
+
+`root` has its password from the first FE start. The chart adds `initial_root_password` to `fe.conf` from `feSpec.initialRootPasswordHash`. The value is required when `provisioning.enabled` is `true`. The Job never sets or changes the root password.
+
+The hash is a two-stage SHA-1 of the password. Generate it from the same password you put in the admin Secret:
+
+```sh
+printf '%s' "$ROOT_PASSWORD" | openssl dgst -sha1 -binary | openssl dgst -sha1 | awk '{print "*" toupper($NF)}'
+```
+
+Pass it at install time, for example `--set feSpec.initialRootPasswordHash='*A00C...'`.
+
+- The hash and the Secret MUST stay in step. If they differ, the operator, the BEs, and the Job cannot log in.
+- The hash is stored in a ConfigMap, and it allows offline guessing. Use a long random password and limit who can read ConfigMaps.
+- A later `SET PASSWORD` in Doris overwrites the initial password. To rotate the root password, run `SET PASSWORD` in Doris, then update the Secret and the hash. The Job does not rotate it.
 
 ## Secrets
 
@@ -40,7 +57,7 @@ You MUST create these Secrets before the install. The chart never stores passwor
 | `provisioning.adminSecret` (default `doris-admin-secret`) | `kubernetes.io/basic-auth`: `username` (`root`), `password` | The Job, the operator, and the BEs |
 | Each `provisioning.users[].passwordSecret` | Any type with key `password` | The Job |
 
-The operator and the BEs log in with the admin Secret through `spec.authSecret`. Without it, they cannot register nodes once `root` has a password.
+The operator and the BEs log in with the admin Secret through `spec.authSecret`. Without it, they cannot register nodes, because `root` has a password from the first start.
 
 Passwords MUST use only `A-Z a-z 0-9 . _ ~ ! * ( ) + , ; : = &` and `-`. Telemetry-store reads the password inside a connection string and parses it as a URL. Other characters fail to parse, and `%41` silently becomes `A`. The Job rejects them before it changes anything.
 
@@ -50,8 +67,9 @@ The character list comes from telemetry-store, and it also keeps quote and backs
 
 | Value | Default | Meaning |
 | --- | --- | --- |
+| `feSpec.initialRootPasswordHash` | `""` | Two-stage SHA-1 hash of the root password. Required when `provisioning.enabled` is `true`. |
 | `provisioning.enabled` | `true` | Create the Job and set `authSecret`. |
-| `provisioning.adminSecret` | `doris-admin-secret` | Secret for the `root` user. |
+| `provisioning.adminSecret` | `doris-admin-secret` | Secret with the `root` password. It MUST match the hash. |
 | `provisioning.database` | `""` | Database to create. Empty uses `global.doris.database`, then `ocg`. Use letters, digits, and underscore. |
 | `provisioning.users` | `[]` | List of `name` and `passwordSecret`. Empty uses `global.doris.users`. |
 | `provisioning.timeoutSeconds` | `900` | Time to wait for the FE. |
@@ -94,7 +112,7 @@ The policy selects the FE pods only. Once a policy selects a pod, it blocks all 
 
 Set `networkPolicy.operatorNamespace` to the real operator namespace. A wrong value stops the operator from managing the cluster. The policy has no effect if the cluster network plugin does not enforce NetworkPolicy.
 
-The policy narrows the time before the Job sets the root password. It does not remove it. The FE also trusts `root` without a password on loopback, so limit `pods/exec` on the FE pod.
+The policy is defense in depth. `root` already has a password from the first start, so the policy is not the only control. It limits who can open a SQL connection. The FE accepts `root` without a password on the loopback address inside the FE pod, so limit `pods/exec` on that pod.
 
 ## Troubleshooting
 
@@ -107,9 +125,11 @@ kubectl logs -n <namespace> job/<release>-doris-provision
 | Symptom | Likely cause |
 | --- | --- |
 | Job waits and then fails with "FE not ready in time" | The FE is not running, or the policy blocks the Job. The message ends with the last client error. |
-| Job fails with "the FE rejected the root password" | The admin Secret no longer holds the current root password. Set it back, or change the root password in Doris first. |
+| Install fails with `feSpec.initialRootPasswordHash is required` or `must be a two-stage SHA-1 hash` | Set the hash (see Root password). It is `*` and 40 uppercase hex digits. |
+| Job fails with "the FE rejected the root password" | The admin Secret does not match `feSpec.initialRootPasswordHash`, or the root password changed in Doris. Make both match the current root password. |
 | `invalid password for <user>` | The password has a character outside the allowed set. |
-| BE stays `0/1` and logs `Access denied for user 'root'` | `provisioning.enabled` is `false` or the admin Secret has the wrong password. |
+| `invalid user` or `invalid database` at install | Fix the name in the values. Helm checks names before it creates anything. |
+| BE stays `0/1` and logs `Access denied for user 'root'` | `provisioning.enabled` is `false`, or the admin Secret does not match the hash. |
 | Operator cannot register BEs | `networkPolicy.operatorNamespace` is wrong. |
 | `helm upgrade` stalls and then fails with "context deadline exceeded" | `--timeout` is shorter than the time the FE needs. Raise it. Do not use `--wait`. |
 | BE init container `default-init` fails with exit code 32 | The cluster forbids `swapoff`, as kind does. Set `beSpec.skipDefaultSystemInit=true` and set `vm.max_map_count=2000000` on the node. |

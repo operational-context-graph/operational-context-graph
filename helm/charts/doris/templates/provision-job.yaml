@@ -1,6 +1,8 @@
 {{- /*
 The provisioning script. The Job is a Helm hook, so Helm creates it on every
 install and upgrade, waits for it, and fails the release if it fails.
+Names are validated when Helm renders the chart (see "doris.validate").
+Passwords come from Secrets, so the script checks those at run time.
 */ -}}
 {{- define "doris.provisionScript" -}}
 set -euo pipefail
@@ -9,33 +11,6 @@ set -euo pipefail
 # log prints a UTC timestamp and a message. Never pass a password or SQL to it.
 log() { printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1"; }
 
-# Names go into SQL, so allow only safe characters.
-valid_name() { [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "invalid name: $1" >&2; exit 1; }; }
-# The database is granted to a service user, so it MUST NOT be a system database.
-valid_database() {
-  valid_name "$1"
-  case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
-    information_schema|mysql|__internal_schema)
-      echo "invalid database: $1 is a system database" >&2; exit 1 ;;
-  esac
-}
-# A service user MUST NOT be root or admin: the Job would replace the password
-# of that account. A name MUST NOT repeat, ignoring case: the second entry would
-# replace the password of the first. Names that differ only by case are
-# rejected, so the result does not depend on how Doris compares account names.
-SEEN_USERS=" "
-valid_user() {
-  local normalized
-  valid_name "$1"
-  normalized=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
-  case "$normalized" in
-    root|admin) echo "invalid user: $1 is a reserved account" >&2; exit 1 ;;
-  esac
-  case "$SEEN_USERS" in
-    *" $normalized "*) echo "invalid user: $1 is listed twice, ignoring case" >&2; exit 1 ;;
-  esac
-  SEEN_USERS="${SEEN_USERS}${normalized} "
-}
 # Passwords go into connection strings that telemetry-store parses as a URL.
 # Allow only characters that survive that. The list also keeps quote and
 # backslash out of SQL. sql_literal escapes every value as well, as a second
@@ -44,14 +19,6 @@ valid_password() {
   local re='^[A-Za-z0-9._~!*()+,;:=&-]+$'
   [[ "$1" =~ $re ]] || {
     echo "invalid password for $2: use only A-Z a-z 0-9 . _ ~ ! * ( ) + , ; : = & -" >&2
-    exit 1
-  }
-}
-# A service password MUST differ from the root password, which also protects
-# the built-in admin user.
-distinct_password() {
-  [ "$1" != "$ROOT_PASSWORD" ] || {
-    echo "invalid password for $2: it MUST differ from the root password" >&2
     exit 1
   }
 }
@@ -65,83 +32,50 @@ sql_literal() {
   printf "'%s'" "$s"
 }
 
-# sql_root runs the SQL it reads from stdin as root. $1 is the root
-# password, empty before step 3. Stdin keeps secrets out of arguments.
-sql_root() { MYSQL_PWD="$1" mysql -h "$FE_HOST" -P "$FE_PORT" -u root --connect-timeout=5 -N -B; }
-# sql runs the statement in $2 as root. printf, not echo, so no value is read
+# sql_root runs the SQL it reads from stdin as root. Stdin and MYSQL_PWD keep
+# secrets out of arguments.
+sql_root() { MYSQL_PWD="$ROOT_PASSWORD" mysql -h "$FE_HOST" -P "$FE_PORT" -u root --connect-timeout=5 -N -B; }
+# sql runs the statement in $1 as root. printf, not echo, so no value is read
 # as an option.
-sql() { printf '%s\n' "$2" | sql_root "$1"; }
+sql() { printf '%s\n' "$1" | sql_root; }
 
-# probe tests a root password. It returns 0 if the login works, 1 if the FE
-# rejects the password (MySQL error 1045), and 2 for any other failure, such as
-# a FE that is not up yet. PROBE_ERR keeps the error text for the log.
-PROBE_ERR=""
-probe() {
-  PROBE_ERR=$(sql "$1" "SHOW DATABASES" 2>&1 >/dev/null) && return 0
-  case "$PROBE_ERR" in
-    *"ERROR 1045"*) return 1 ;;
-  esac
-  return 2
-}
-
-# 1. Validate every input before any change.
-valid_database "$DATABASE"
+# 1. Validate the passwords before any change.
 valid_password "$ROOT_PASSWORD" root
 {{- range $i, $u := .users }}
-valid_user "$USER_{{ $i }}_NAME"
 valid_password "$USER_{{ $i }}_PASSWORD" "$USER_{{ $i }}_NAME"
-distinct_password "$USER_{{ $i }}_PASSWORD" "$USER_{{ $i }}_NAME"
 {{- end }}
 
-# 2. Wait for the FE to accept SQL, and find out which password root
-#    has now. After the first run it is the admin password. Before
-#    that, root has no password. Retry only while the FE is unreachable.
-#    If the FE rejects both passwords, fail at once: this Job cannot
-#    change a root password that it does not know.
-ROOT_AUTH=""
+# 2. Wait for the FE to accept SQL. Root has its password from the first start
+#    (feSpec.initialRootPasswordHash). Retry only while the FE is unreachable.
+#    If the FE rejects the password (MySQL error 1045), fail at once. The
+#    Secret does not match the hash, and waiting cannot fix that.
 deadline=$(( $(date +%s) + TIMEOUT_SECONDS ))
-while :; do
-  rc=0; probe "$ROOT_PASSWORD" || rc=$?
-  if [ "$rc" -eq 0 ]; then
-    ROOT_AUTH="$ROOT_PASSWORD"; break
-  elif [ "$rc" -eq 1 ]; then
-    rc=0; probe "" || rc=$?
-    if [ "$rc" -eq 0 ]; then
-      break
-    elif [ "$rc" -eq 1 ]; then
-      echo "the FE rejected the root password from the admin Secret and an empty password." >&2
-      echo "This Job does not rotate the root password. Set the Secret to the current root password." >&2
-      exit 1
-    fi
-  fi
-  [ "$(date +%s)" -lt "$deadline" ] || { echo "FE not ready in time: $PROBE_ERR" >&2; exit 1; }
+until err=$(sql "SHOW DATABASES" 2>&1 >/dev/null); do
+  case "$err" in
+    *"ERROR 1045"*)
+      echo "the FE rejected the root password from the admin Secret." >&2
+      echo "It MUST match feSpec.initialRootPasswordHash. This Job does not change the root password." >&2
+      exit 1 ;;
+  esac
+  [ "$(date +%s)" -lt "$deadline" ] || { echo "FE not ready in time: $err" >&2; exit 1; }
   log "waiting for the FE"
   sleep 5
 done
 
-# 3. Set the root password on the first run. Until then the FE
-#    accepts root without a password, so do this before anything else.
-if [ -z "$ROOT_AUTH" ]; then
-  sql "" "SET PASSWORD FOR 'root'@'%' = PASSWORD($(sql_literal "$ROOT_PASSWORD"));"
-  ROOT_AUTH="$ROOT_PASSWORD"
-  log "set the root password"
-else
-  log "root password was already set"
-fi
-
-# 3b. Doris also ships a built-in "admin" user that has no password. Give it
-#     the root password, so it cannot be used to bypass the root password.
-#     Skip it if this Doris version has no such user. Read the grants into a
-#     variable first, so a failed query stops the Job instead of skipping this step.
-GRANTS=$(sql "$ROOT_AUTH" "SHOW ALL GRANTS")
+# 3. Doris also ships a built-in "admin" user that has no password. The hash in
+#    fe.conf covers root only. Give admin the root password, so it cannot be used
+#    to bypass the root password. Skip it if this Doris version has no such user.
+#    Read the grants into a variable first, so a failed query stops the Job
+#    instead of skipping this step.
+GRANTS=$(sql "SHOW ALL GRANTS")
 # A here-string, not a pipe: with pipefail, grep -q can end early and fail the pipe.
 if grep -q "^'admin'@'%'" <<<"$GRANTS"; then
-  sql "$ROOT_AUTH" "SET PASSWORD FOR 'admin'@'%' = PASSWORD($(sql_literal "$ROOT_PASSWORD"));"
+  sql "SET PASSWORD FOR 'admin'@'%' = PASSWORD($(sql_literal "$ROOT_PASSWORD"));"
   log "set the password of the built-in admin user"
 fi
 
 # 4. Create the database.
-sql "$ROOT_AUTH" "CREATE DATABASE IF NOT EXISTS \`${DATABASE}\`;"
+sql "CREATE DATABASE IF NOT EXISTS \`${DATABASE}\`;"
 
 # 5. Create each user, set its password again so a rotation applies,
 #    and grant rights on its own database only.
@@ -153,7 +87,7 @@ provision_user() {
     "CREATE USER IF NOT EXISTS ${u}@'%' IDENTIFIED BY ${p};" \
     "SET PASSWORD FOR ${u}@'%' = PASSWORD(${p});" \
     "GRANT ALL ON internal.\`${DATABASE}\`.* TO ${u}@'%';" |
-    sql_root "$ROOT_AUTH"
+    sql_root
   log "provisioned user $1"
 }
 {{- range $i, $u := .users }}
@@ -166,6 +100,7 @@ log "done"
 {{- if lt ($p.timeoutSeconds | int) 1 -}}
 {{- fail "provisioning.timeoutSeconds must be greater than zero" -}}
 {{- end -}}
+{{- $_ := include "doris.validate" . -}}
 {{- $database := include "doris.database" . -}}
 {{- $users := include "doris.users" . | fromJsonArray -}}
 {{- /*
@@ -191,7 +126,9 @@ metadata:
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
-  backoffLimit: 3
+  # The script waits for the FE itself. The failures that matter are permanent,
+  # so a retry would repeat them. Fix the cause and run helm upgrade again.
+  backoffLimit: 0
   activeDeadlineSeconds: {{ add ($p.timeoutSeconds | int) 300 }}
   template:
     metadata:

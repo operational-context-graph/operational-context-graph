@@ -3,6 +3,14 @@ enabled: true
 feSpec:
   replicas: 1
   electionNumber: 1
+  # Two-stage SHA-1 hash of the root password, for example
+  # *A00C34073A26B40AB4307650BFB9309D6BFA6999. Required when provisioning is
+  # enabled. The chart adds it to fe.conf as initial_root_password, so root has
+  # a password from the first start. It MUST match the password in
+  # provisioning.adminSecret. Generate it with:
+  #   printf '%s' "$PASSWORD" | openssl dgst -sha1 -binary | openssl dgst -sha1 | awk '{print "*" toupper($NF)}'
+  # The hash is stored in a ConfigMap, so use a long random password.
+  initialRootPasswordHash: ""
   image: apache/doris:fe-4.1.4@sha256:3cbfc9b6293057a0b7f10c2e597f20f4a6bafed0729dfa9795db21eae2e136bb
   requests:
     cpu: "2"
@@ -94,8 +102,8 @@ provisioning:
   enabled: true
   # Secret for the Doris root user, with type kubernetes.io/basic-auth and the
   # keys "username" (root) and "password". Create it before the install. The
-  # operator and the BEs log in with it, and the Job sets the password when
-  # root has none.
+  # operator, the BEs and the Job log in with it. The password MUST match
+  # feSpec.initialRootPasswordHash. The Job does not change the root password.
   adminSecret: doris-admin-secret
   # Database to create. Names use letters, digits and underscore only.
   # Empty uses global.doris.database, then "ocg".
@@ -118,8 +126,9 @@ provisioning:
       cpu: 250m
       memory: 256Mi
 
-# NetworkPolicy for the Doris FE. It limits who can open a SQL connection (9030)
-# or stream load (8030). Enforcement needs a CNI that supports NetworkPolicy.
+# NetworkPolicy for the Doris FE. It is defense in depth: root already has a
+# password. It limits who can open a SQL connection (9030) or stream load
+# (8030). Enforcement needs a CNI that supports NetworkPolicy.
 # A policy that selects the FE blocks all other ingress to it, so the Doris
 # pods and the operator are allowed on every port.
 networkPolicy:
