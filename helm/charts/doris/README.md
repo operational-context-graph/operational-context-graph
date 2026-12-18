@@ -19,11 +19,11 @@ The Job runs the SQL against the FE service `<release>-doris-fe-service` on port
 
 1. **Validate.** The Job checks every input before it changes anything. It rejects:
    - a database name that is a system database (`information_schema`, `mysql`, `__internal_schema`);
-   - a user named `root` or `admin`, or a user name that appears twice;
+   - a user named `root` or `admin`, or a user name that appears twice (ignoring case);
    - a user password that equals the root password;
    - a password with characters outside the allowed set (see Secrets).
-2. **Wait.** The Job polls the FE with `SHOW DATABASES` until it answers. This check needs no BE.
-3. **Set the root password.** On the first run, `root` has no password. The Job sets it from `provisioning.adminSecret`. Later runs find it already set.
+2. **Wait.** The Job polls the FE with `SHOW DATABASES` until it answers. This check needs no BE. It retries only while the FE is unreachable. If the FE rejects both the Secret password and an empty password, the Job fails at once.
+3. **Set the root password.** On the first run, `root` has no password. The Job sets it from `provisioning.adminSecret`. Later runs find it already set. The Job does not rotate the root password: it has no old password to log in with. To rotate it, change the password in Doris yourself, then update the Secret.
    Doris also ships a built-in `admin` user with no password. The Job gives it the same password as `root`, so it cannot bypass the root password.
 4. **Create the database.** `CREATE DATABASE IF NOT EXISTS`.
 5. **Create each user.** The Job creates the user if it is missing. It then sets the password again, so a rotation applies.
@@ -55,6 +55,7 @@ The character list comes from telemetry-store, and it also keeps quote and backs
 | `provisioning.database` | `""` | Database to create. Empty uses `global.doris.database`, then `ocg`. Use letters, digits, and underscore. |
 | `provisioning.users` | `[]` | List of `name` and `passwordSecret`. Empty uses `global.doris.users`. |
 | `provisioning.timeoutSeconds` | `900` | Time to wait for the FE. |
+| `provisioning.resources` | 50m CPU, 64Mi request; 250m CPU, 256Mi limit | Resources of the Job container. |
 | `networkPolicy.enabled` | `true` | Create the NetworkPolicy. |
 | `networkPolicy.operatorNamespace` | `doris-operator` | Namespace of the operator. |
 | `networkPolicy.extraClients` | `[]` | More peers allowed on ports 9030 and 8030. |
@@ -79,7 +80,7 @@ Install without `--wait`. Helm waits for all resources to be ready before it run
 helm upgrade --install ocg helm/ -n <namespace> --timeout 20m
 ```
 
-Set `--timeout` above `provisioning.timeoutSeconds`. A failed Job fails the install or upgrade. The running services stay up. Fix the cause and run the same command again. Helm deletes the failed Job first.
+Set `--timeout` above `provisioning.timeoutSeconds`. A failed Job fails the install or upgrade and leaves the release in the `failed` state. Helm keeps the failed Job, so read its logs. Fix the cause and run the same command again. Helm deletes the failed Job first. The Job does not restart the Doris pods. But if you change `provisioning.adminSecret` to another Secret, the operator restarts the FE and BE pods with the new `authSecret`, so point it only at a Secret that holds the current root password.
 
 The services retry until the database and user exist. A few init-container restarts on the first install are normal. Without `--wait`, the command returns when the Job is done, not when every pod is ready. Check the pods with `kubectl get pods`.
 
@@ -105,7 +106,8 @@ kubectl logs -n <namespace> job/<release>-doris-provision
 
 | Symptom | Likely cause |
 | --- | --- |
-| Job waits and then fails with "FE not ready in time" | The FE is not running, or the policy blocks the Job. |
+| Job waits and then fails with "FE not ready in time" | The FE is not running, or the policy blocks the Job. The message ends with the last client error. |
+| Job fails with "the FE rejected the root password" | The admin Secret no longer holds the current root password. Set it back, or change the root password in Doris first. |
 | `invalid password for <user>` | The password has a character outside the allowed set. |
 | BE stays `0/1` and logs `Access denied for user 'root'` | `provisioning.enabled` is `false` or the admin Secret has the wrong password. |
 | Operator cannot register BEs | `networkPolicy.operatorNamespace` is wrong. |

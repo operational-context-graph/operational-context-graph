@@ -109,6 +109,14 @@ provisioning:
   users: []
   # Give up after this many seconds if the FE does not become ready.
   timeoutSeconds: 900
+  # Resources of the provisioning Job container.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
 
 # NetworkPolicy for the Doris FE. It limits who can open a SQL connection (9030)
 # or stream load (8030). Enforcement needs a CNI that supports NetworkPolicy.

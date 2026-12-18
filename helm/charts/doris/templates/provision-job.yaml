@@ -3,8 +3,11 @@ The provisioning script. The Job is a Helm hook, so Helm creates it on every
 install and upgrade, waits for it, and fails the release if it fails.
 */ -}}
 {{- define "doris.provisionScript" -}}
-set -eu
+set -euo pipefail
 # Never enable "set -x": it would print the passwords.
+
+# log prints a UTC timestamp and a message. Never pass a password or SQL to it.
+log() { printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1"; }
 
 # Names go into SQL, so allow only safe characters.
 valid_name() { [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "invalid name: $1" >&2; exit 1; }; }
@@ -17,18 +20,21 @@ valid_database() {
   esac
 }
 # A service user MUST NOT be root or admin: the Job would replace the password
-# of that account. A name MUST NOT repeat: the second entry would replace the
-# password of the first.
+# of that account. A name MUST NOT repeat, ignoring case: the second entry would
+# replace the password of the first. Names that differ only by case are
+# rejected, so the result does not depend on how Doris compares account names.
 SEEN_USERS=" "
 valid_user() {
+  local normalized
   valid_name "$1"
-  case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
+  normalized=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+  case "$normalized" in
     root|admin) echo "invalid user: $1 is a reserved account" >&2; exit 1 ;;
   esac
   case "$SEEN_USERS" in
-    *" $1 "*) echo "invalid user: $1 is listed twice" >&2; exit 1 ;;
+    *" $normalized "*) echo "invalid user: $1 is listed twice, ignoring case" >&2; exit 1 ;;
   esac
-  SEEN_USERS="${SEEN_USERS}$1 "
+  SEEN_USERS="${SEEN_USERS}${normalized} "
 }
 # Passwords go into connection strings that telemetry-store parses as a URL.
 # Allow only characters that survive that. The list also keeps quote and
@@ -66,6 +72,18 @@ sql_root() { MYSQL_PWD="$1" mysql -h "$FE_HOST" -P "$FE_PORT" -u root --connect-
 # as an option.
 sql() { printf '%s\n' "$2" | sql_root "$1"; }
 
+# probe tests a root password. It returns 0 if the login works, 1 if the FE
+# rejects the password (MySQL error 1045), and 2 for any other failure, such as
+# a FE that is not up yet. PROBE_ERR keeps the error text for the log.
+PROBE_ERR=""
+probe() {
+  PROBE_ERR=$(sql "$1" "SHOW DATABASES" 2>&1 >/dev/null) && return 0
+  case "$PROBE_ERR" in
+    *"ERROR 1045"*) return 1 ;;
+  esac
+  return 2
+}
+
 # 1. Validate every input before any change.
 valid_database "$DATABASE"
 valid_password "$ROOT_PASSWORD" root
@@ -77,16 +95,27 @@ distinct_password "$USER_{{ $i }}_PASSWORD" "$USER_{{ $i }}_NAME"
 
 # 2. Wait for the FE to accept SQL, and find out which password root
 #    has now. After the first run it is the admin password. Before
-#    that, root has no password.
+#    that, root has no password. Retry only while the FE is unreachable.
+#    If the FE rejects both passwords, fail at once: this Job cannot
+#    change a root password that it does not know.
 ROOT_AUTH=""
 deadline=$(( $(date +%s) + TIMEOUT_SECONDS ))
 while :; do
-  if sql "$ROOT_PASSWORD" "SHOW DATABASES" >/dev/null 2>&1; then
+  rc=0; probe "$ROOT_PASSWORD" || rc=$?
+  if [ "$rc" -eq 0 ]; then
     ROOT_AUTH="$ROOT_PASSWORD"; break
-  elif sql "" "SHOW DATABASES" >/dev/null 2>&1; then
-    break
+  elif [ "$rc" -eq 1 ]; then
+    rc=0; probe "" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      break
+    elif [ "$rc" -eq 1 ]; then
+      echo "the FE rejected the root password from the admin Secret and an empty password." >&2
+      echo "This Job does not rotate the root password. Set the Secret to the current root password." >&2
+      exit 1
+    fi
   fi
-  [ "$(date +%s)" -lt "$deadline" ] || { echo "FE not ready in time" >&2; exit 1; }
+  [ "$(date +%s)" -lt "$deadline" ] || { echo "FE not ready in time: $PROBE_ERR" >&2; exit 1; }
+  log "waiting for the FE"
   sleep 5
 done
 
@@ -95,9 +124,9 @@ done
 if [ -z "$ROOT_AUTH" ]; then
   sql "" "SET PASSWORD FOR 'root'@'%' = PASSWORD($(sql_literal "$ROOT_PASSWORD"));"
   ROOT_AUTH="$ROOT_PASSWORD"
-  echo "set the root password"
+  log "set the root password"
 else
-  echo "root password was already set"
+  log "root password was already set"
 fi
 
 # 3b. Doris also ships a built-in "admin" user that has no password. Give it
@@ -105,9 +134,10 @@ fi
 #     Skip it if this Doris version has no such user. Read the grants into a
 #     variable first, so a failed query stops the Job instead of skipping this step.
 GRANTS=$(sql "$ROOT_AUTH" "SHOW ALL GRANTS")
-if printf '%s\n' "$GRANTS" | grep -q "^'admin'@'%'"; then
+# A here-string, not a pipe: with pipefail, grep -q can end early and fail the pipe.
+if grep -q "^'admin'@'%'" <<<"$GRANTS"; then
   sql "$ROOT_AUTH" "SET PASSWORD FOR 'admin'@'%' = PASSWORD($(sql_literal "$ROOT_PASSWORD"));"
-  echo "set the password of the built-in admin user"
+  log "set the password of the built-in admin user"
 fi
 
 # 4. Create the database.
@@ -124,15 +154,18 @@ provision_user() {
     "SET PASSWORD FOR ${u}@'%' = PASSWORD(${p});" \
     "GRANT ALL ON internal.\`${DATABASE}\`.* TO ${u}@'%';" |
     sql_root "$ROOT_AUTH"
-  echo "provisioned user $1"
+  log "provisioned user $1"
 }
 {{- range $i, $u := .users }}
 provision_user "$USER_{{ $i }}_NAME" "$USER_{{ $i }}_PASSWORD"
 {{- end }}
-echo "done"
+log "done"
 {{- end -}}
 {{- if and .Values.enabled .Values.provisioning.enabled -}}
 {{- $p := .Values.provisioning -}}
+{{- if lt ($p.timeoutSeconds | int) 1 -}}
+{{- fail "provisioning.timeoutSeconds must be greater than zero" -}}
+{{- end -}}
 {{- $database := include "doris.database" . -}}
 {{- $users := include "doris.users" . | fromJsonArray -}}
 {{- /*
@@ -181,9 +214,16 @@ spec:
           image: {{ .Values.feSpec.image }}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
+          resources:
+            {{- toYaml $p.resources | nindent 12 }}
+          # Bash and the mysql client need a writable /tmp.
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           env:
             - name: FE_HOST
               value: {{ .Release.Name }}-doris-fe-service
@@ -211,4 +251,9 @@ spec:
           args:
             - |
               {{- include "doris.provisionScript" (dict "users" $users) | nindent 14 }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
 {{- end }}
