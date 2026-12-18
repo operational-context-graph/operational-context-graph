@@ -43,22 +43,30 @@ tls:
 
 # PostgreSQL outbox connection
 database:
+  # Empty uses the in-release CloudNativePG Service "<release>-postgresql-rw".
+  # Set it to use an external PostgreSQL server.
   host: ""
   port: 5432
-  name: ocg
-  user: ocg
+  # Empty uses global.postgresql.users.data-ingestion.database, then the role name.
+  # Set it when you use an external PostgreSQL server.
+  name: ""
+  # Empty uses global.postgresql.users.data-ingestion.name.
+  user: ""
   sslmode: require
   maxconns: 10
   passwordSecret:
+    # Empty uses global.postgresql.users.data-ingestion.passwordSecret.
     name: ""
     key: password
 
-# Downstream store base URLs.
+# Downstream store base URLs. Empty uses the Service of this release:
+# http://<release>-telemetry-store:8080 and http://<release>-inventory-store:8080.
+# Set a URL to override, for example when a store sets fullnameOverride.
 telemetryStore:
-  baseURL: "http://telemetry-store:8080"
+  baseURL: ""
 
 inventoryStore:
-  baseURL: "http://inventory-store:8080"
+  baseURL: ""
 
 resources: {}
 
