@@ -17,6 +17,28 @@ All Go code MUST follow the [Google Go Style Guide](https://google.github.io/sty
 All Go code MUST follow the [Google Go Style Best Practices](https://google.github.io/styleguide/go/best-practices) on
 how to best apply the Go Style Guide.
 
+### Documentation
+
+All Go code MUST be documented. Code documentation MUST adhere to the [Go doc comments](https://go.dev/doc/comment)
+guide and follow the conventions defined in the [Google Go Style Documentation Best Practices](https://google.github.io/styleguide/go/best-practices#documentation).
+
+- All packages must have a package comment introducing the package. Public, non-internal packages should have a package
+  comment explaining the purpose of the package and give a brief overview of the most important parts of its API.
+- All named structs (not only exported ones) must have a doc comment explaining their purpose in the package and overall
+  application context.
+- All functions and methods (not only exported ones) must have a doc comment explaining what they do and return.
+  A doc comment for a function should not narrate the implementation, but capture key conceptual aspects of what
+  the function does.
+- The implementation of each function and method should contain phase-oriented comments explaining the intent of each
+  step/phase and the response behavior of the function or method. Here a step/phase is a specific code block in the
+  function or method implementation, and the comment explains the intent of the code block.
+- Each test case must contain a doc comment explaining purpose and scope of the test case, and what broader rules and
+  constraints of the application's business logic it tests.
+- The implementation of each test case should contain inline comments for explaining test setup, performed actions and
+  assertions, plus fixture behavior and failure injection.
+- Test utilities (structs, functions, and methods) should be documented like any other business logic, i.e., all the
+  documentation guidelines stated so far also apply to test utilities.
+
 ### Libraries and Tools
 
 All components and services in this project MUST use the following libraries, frameworks, and tools for the defined
