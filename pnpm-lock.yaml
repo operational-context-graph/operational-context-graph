@@ -342,8 +342,8 @@ packages:
     resolution: {integrity: sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==}
     engines: {node: 18 || 20 || >=22}
 
-  brace-expansion@5.1.2:
-    resolution: {integrity: sha512-ELhY3JEerIBbhgW+rh0/8glkZAaMqn1x3BAvp3yTULSEGozMK/5PT6WTdBgsdvJqwwmv7MAQNOydfYbvK1Vgfw==}
+  brace-expansion@5.1.6:
+    resolution: {integrity: sha512-5lEFQ+l0ycwynRkc7f9Cny32Pe2tmBvE2G7qtlXR+bFo270j9N0v5pUDuJQDzbzFPwVjEEijs70FMeAnv4bsSw==}
     engines: {node: 20 || >=22}
 
   chalk@5.6.2:
@@ -482,8 +482,8 @@ packages:
     resolution: {integrity: sha512-yDPMNjp4WyfYBkHnjIRLfca1i6KMyGCtsVgoKe/z1+6vukgaENdgGBZt+ZmKPc4gavvEZ5OgHfHdrazhgNyG7w==}
     engines: {node: '>=12'}
 
-  tar@8.1.4:
-    resolution: {integrity: sha512-ECla8hXoVFtWxeDk4vZe7841EcAwLBP+W6YqKHZ95O+GEiyw5xI94UF6fKe4jTg+fa+njyf2iaBLtpn3zzPx/g==}
+  tar@8.1.10:
+    resolution: {integrity: sha512-2IlAw0dLp0+kNuJYBrd8mqvIWu7TBJUY3+C0iJW2FvjIKGlzxwVVGN37xrdjvMzCmwxBgDSSYUjJa5LvAvw5Cg==}
     engines: {node: '>=22'}
 
   tinyglobby@0.2.17:
@@ -508,7 +508,7 @@ snapshots:
     dependencies:
       '@inquirer/core': 12.1.2
       '@inquirer/prompts': 8.8.2
-      brace-expansion: 5.1.2
+      brace-expansion: 5.1.6
       chalk: 6.0.1
       commander: 14.0.3
       cross-spawn: 8.0.0
@@ -618,7 +618,7 @@ snapshots:
 
   balanced-match@4.0.4: {}
 
-  brace-expansion@5.1.2:
+  brace-expansion@5.1.6:
     dependencies:
       balanced-match: 4.0.4
 
@@ -717,7 +717,7 @@ snapshots:
   skills@1.9.1:
     dependencies:
       nostics: 1.4.0
-      tar: 8.1.4
+      tar: 8.1.10
       yaml: 2.9.1
 
   stdin-discarder@0.3.2: {}
@@ -731,7 +731,7 @@ snapshots:
     dependencies:
       ansi-regex: 6.6.0
 
-  tar@8.1.4: {}
+  tar@8.1.10: {}
 
   tinyglobby@0.2.17:
     dependencies:
