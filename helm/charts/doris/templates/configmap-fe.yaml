@@ -14,4 +14,12 @@ metadata:
 data:
   fe.conf: |
     {{- .Values.feSpec.config | nindent 4 }}
+    {{- if .Values.provisioning.enabled }}
+    {{- $hash := required "feSpec.initialRootPasswordHash is required when provisioning.enabled is true (see values.yaml)" .Values.feSpec.initialRootPasswordHash }}
+    {{- if not (regexMatch "^\\*[0-9A-F]{40}$" $hash) }}
+    {{- fail "feSpec.initialRootPasswordHash must be a two-stage SHA-1 hash: * followed by 40 uppercase hex digits" }}
+    {{- end }}
+    # Root has this password from the first start.
+    initial_root_password = {{ $hash }}
+    {{- end }}
 {{- end }}
