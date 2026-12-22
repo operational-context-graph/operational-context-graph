@@ -7,7 +7,7 @@
 # Port:
 #   8080 — HTTP API
 
-ARG GO_IMAGE="golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb"
+ARG GO_IMAGE="golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a"
 ARG DISTROLESS_IMAGE="gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2"
 ARG VERSION=dev
 
@@ -26,7 +26,7 @@ RUN cd services/inventory-store && CGO_ENABLED=0 GOOS=linux go build \
     ./cmd/inventory-store
 
 # Goose stage — build the migration CLI independently so it does not affect go.mod.
-FROM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS goose
+FROM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS goose
 RUN CGO_ENABLED=0 go install github.com/pressly/goose/v3/cmd/goose@v3.29.0
 
 FROM ${DISTROLESS_IMAGE}
