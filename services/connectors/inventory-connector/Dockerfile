@@ -4,7 +4,7 @@
 # Example: docker buildx build --platform linux/amd64 -t ghcr.io/operational-context-graph/inventory-connector:latest -f services/connectors/inventory-connector/Dockerfile .
 # Via Bake:  docker buildx bake inventory-connector
 
-ARG GO_IMAGE="golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb"
+ARG GO_IMAGE="golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a"
 ARG DISTROLESS_IMAGE="gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2"
 
 FROM ${GO_IMAGE} AS build
