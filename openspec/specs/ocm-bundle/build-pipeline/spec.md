@@ -41,7 +41,7 @@ The `ocm-build` Makefile target SHALL require `VERSION` to be non-empty but SHAL
 
 ### Requirement: Preflight validates VERSION, keys, working tree, and OCI tarballs
 
-The `preflight` stage within `scripts/ocm-bundle.sh` SHALL fail fast before any build work. It SHALL verify: `ocm` CLI present and version `>= 0.22.1` (v2 codeline; v1 rejected); `VERSION` non-empty matching `^[0-9]+\.[0-9]+\.[0-9]+`; `.ocm/ocg.pub.pem` exists and non-zero; private key at `SIGN_KEY` exists and non-zero. Git working-tree and tag checks are NOT included — those are in `ocm-release-preflight`.
+The `preflight` stage within `scripts/ocm-bundle.sh` SHALL fail fast before any build work. It SHALL verify that the required tools are present, that `VERSION` is a strict semver (`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`), that each image tarball has `oci-layout` and `index.json` at its root, and that `.ocm/ocg.pub.pem` and the private key at `SIGN_KEY` exist and are not empty. Git working-tree and tag checks belong to `ocm-release-preflight`.
 
 #### Scenario: Dirty working tree does NOT fail ocm-build preflight
 
@@ -100,6 +100,15 @@ The local CTF is then referenced as `ctf::./bin/ctf//<component-name>:${VERSION}
 - **WHEN** `ocm add component-version` is sent SIGINT mid-execution
 - **THEN** the next `make package` invocation still deletes `bin/ctf/` unconditionally before retrying; no partial state persists
 
+### Requirement: The component constructor is the only list of bundle services
+
+The services of the bundle SHALL be the `ociImage` resources of `.ocm/component-constructor.yaml`. `scripts/ocm-services.sh` SHALL print them and SHALL reject a name that is not a lowercase word with digits and dashes, and a name that appears twice. The OCM scripts, the Makefile, the image pull of the dev CI job, and the release labels script SHALL read the service list from there and SHALL NOT carry their own copy.
+
+#### Scenario: A service exists only in the constructor
+
+- **WHEN** a resource `extra-service` of type `ociImage` is added to the constructor and no other file changes
+- **THEN** `scripts/ocm-bundle.sh` expects `bin/images/extra-service.oci.tar` and the bundle check expects the resource `extra-service`
+
 ### Requirement: Build stage packages the Helm chart before OCM ingestion
 
 The `build` target SHALL run `helm package helm/ -d bin/ --version ${VERSION}` to produce `bin/operational-context-graph-${VERSION}.tgz` before the `package` stage runs `ocm add component-version`. The chart tgz must exist at this path when OCM processes the `chart` resource.
@@ -147,18 +156,32 @@ The generated `bin/bundle-manifest.yaml` SHALL contain: `version` (the `${VERSIO
 - **WHEN** `make build` completes
 - **THEN** each service entry in `bin/image-values.yaml` contains the same `sha256:` digest as recorded in `bin/bundle-manifest.yaml` for that service
 
-### Requirement: Sign stage invokes ocm sign with --signature flag; OCM config auto-discovered
+### Requirement: image-values.yaml keys match the keys the service charts read
 
-The `sign` target SHALL invoke `ocm sign component-version --signature ocg-sig <CTF_REF>`. OCM v2 CLI auto-discovers `.ocm/config` from the working directory. No `--config`, `--key`, or `--public-key` flags are passed — all credentials are declared in `.ocm/config`. Preflight has already validated the working tree, key paths, and public key.
+For each service, `bin/image-values.yaml` SHALL set `<service>.image.repository` and `<service>.image.digest`. The inspect stage SHALL fail the build if a service chart in the packaged umbrella chart has no `image.repository` or `image.digest` value, or if the digest in `bin/image-values.yaml` differs from `bin/bundle-manifest.yaml`. Helm ignores unknown keys silently, so a key mismatch would leave the install on the mutable tag.
+
+#### Scenario: Rendered chart uses the bundle digests
+
+- **WHEN** `helm template` runs on the umbrella chart with the substituted `bin/image-values.yaml`
+- **THEN** every container and init container of the four services renders as `<IMAGE_REPOSITORY>@<digest>`
+
+#### Scenario: Service chart lacks image.digest
+
+- **WHEN** a service chart's `values.yaml` has no `image.digest` key
+- **THEN** the inspect stage exits non-zero and names the service
+
+### Requirement: Sign stage invokes ocm sign with --signature flag and an explicit OCM config
+
+The `sign` target SHALL invoke `ocm sign component-version --signature ocg-sig <CTF_REF>`. Every `ocm` call in the scripts passes `--config .ocm/config` explicitly (through the `ocm` wrapper in `scripts/ocm-lib.sh`, override with `OCM_CONFIG`), because implicit discovery depends on the working directory and the CLI version. No `--key` or `--public-key` flags are passed — all credentials are declared in `.ocm/config`. Preflight has already validated the working tree, key paths, and public key.
 
 #### Scenario: Sign exits 0 on valid CTF
 
 - **WHEN** preflight passed, `bin/ctf/` contains the OCG component, and `SIGN_KEY` is valid
 - **THEN** `ocm sign component-version --signature ocg-sig ctf::./bin/ctf//<component>:<version>` exits 0; the CTF contains a signature named `ocg-sig`
 
-### Requirement: Verify stage invokes ocm verify with --signature flag; OCM config auto-discovered
+### Requirement: Verify stage invokes ocm verify with --signature flag and an explicit OCM config
 
-The `verify` target SHALL invoke `ocm verify component-version --signature ocg-sig <CTF_REF>`. Same `.ocm/config` auto-discovery as sign. No `--config` or `--public-key` flags.
+The `verify` target SHALL invoke `ocm verify component-version --signature ocg-sig <CTF_REF>`. Same explicit `--config .ocm/config` as sign. No `--public-key` flag.
 
 #### Scenario: ocm verify passes on a correctly signed CTF
 

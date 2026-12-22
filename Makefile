@@ -207,6 +207,9 @@ require-targets:
 #                                 in the release workflow.
 #   make ocm-dev                — local path: builds images via docker buildx bake
 #                                 first, then runs the same pipeline script.
+#   make ocm-test               — tests the OCM scripts end to end with synthetic images
+#                                 and a local registry. Needs ocm at the version ci.yml pins,
+#                                 helm, yq, jq and python3. See scripts/ocm-test.sh.
 #
 # For the release workflow, scripts/ocm-reversion.sh re-versions the dev CTF from
 # GHCR rather than rebuilding from source.
@@ -217,17 +220,18 @@ require-targets:
 # Usage:
 #   CI (dev):     VERSION=0.0.0-dev.DATE-SHA SIGN_KEY=/run/secrets/ocg.key make ocm-build
 #   CI (release): scripts/ocm-reversion.sh <dev-version> <release-version> <registry>
-#   Local (dev):  make ocm-dev                            # unsigned; no key needed
+#   Local (dev):  SKIP_SIGN=1 make ocm-dev                # unsigned; no key needed
 #   Local (dev):  SIGN_KEY=.ocm/ocg.key make ocm-dev     # signed with local key
 
 .NOTPARALLEL:
 
-OCM_VERSION  := 0.22.1
 SIGN_KEY     ?= /tmp/ocg-signing-key.pem
-OCM_SERVICES := data-ingestion telemetry-store inventory-store inventory-connector
+# Every ociImage resource of .ocm/component-constructor.yaml. Recursive, so only
+# the targets that use it run scripts/ocm-services.sh.
+OCM_SERVICES  = $(shell scripts/ocm-services.sh)
 DEV_VERSION  ?= 0.0.0
 
-.PHONY: ocm-build ocm-release-preflight ocm-dev ocm-dev-images
+.PHONY: ocm-build ocm-release-preflight ocm-dev ocm-dev-images ocm-test
 
 # ---------------------------------------------------------------------------
 # ocm-release-preflight: release guard — run before ocm-build in release CI.
@@ -269,6 +273,7 @@ ocm-build:
 # ---------------------------------------------------------------------------
 
 ocm-dev-images:
+	@test -n "$(OCM_SERVICES)" || { echo "ERROR: no services found in .ocm/component-constructor.yaml"; exit 1; }
 	@command -v docker >/dev/null 2>&1 || { echo "ERROR: docker: not found"; exit 1; }
 	@# Ensure a docker-container builder exists; the default docker driver does
 	@# not support OCI layout output.
@@ -292,3 +297,10 @@ ocm-dev-images:
 
 ocm-dev: ocm-dev-images
 	$(MAKE) ocm-build VERSION="$(DEV_VERSION)"
+
+# ---------------------------------------------------------------------------
+# ocm-test: hermetic test of the OCM scripts (no Docker, no GHCR, no secrets)
+# ---------------------------------------------------------------------------
+
+ocm-test:
+	scripts/ocm-test.sh
