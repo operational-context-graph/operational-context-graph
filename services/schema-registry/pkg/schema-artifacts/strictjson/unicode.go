@@ -6,10 +6,11 @@ import (
 	"unicode/utf8"
 )
 
-// validUnicode rejects unpaired surrogates and Unicode noncharacters before encoding/json can replace invalid escapes.
+// validUnicode rejects unpaired surrogates before encoding/json can replace invalid escapes.
+// It also rejects Unicode noncharacters unless allowNoncharacters is set.
 // Input MUST already contain valid UTF-8 and satisfy the document byte limit.
 // The JSON decoder remains responsible for syntax; backslashes in valid JSON occur only within strings.
-func validUnicode(input []byte) bool {
+func validUnicode(input []byte, allowNoncharacters bool) bool {
 	for index := 0; index < len(input); {
 		var value rune
 		switch {
@@ -49,7 +50,8 @@ func validUnicode(input []byte) bool {
 			index++
 			continue
 		}
-		if value >= 0xfdd0 && value <= 0xfdef || value&0xffff >= 0xfffe {
+		// Noncharacters are the only values that a caller can opt in to. Surrogates were rejected above.
+		if !allowNoncharacters && (value >= 0xfdd0 && value <= 0xfdef || value&0xffff >= 0xfffe) {
 			return false
 		}
 	}

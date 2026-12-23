@@ -8,7 +8,9 @@
 // The 'artifact' subpackage models immutable artifact revisions and verifies their descriptors against exact bytes.
 // The 'sourcemapping' subpackage validates mapping descriptors, program bindings, and schema selectors without
 // executing programs.
-// The 'strictjson' subpackage enforces bounded Internet JSON parsing.
+// The 'strictjson' subpackage enforces bounded Internet JSON parsing. Its parse options can relax the limits and the
+// Unicode and number checks for other JSON. Relaxed options are not I-JSON and MUST NOT be used for Schema Registry
+// artifacts.
 // The 'offline' subpackage restricts JSON Schema and JSON-LD document lookups to caller-supplied catalogs.
 //
 // # Validation boundaries
