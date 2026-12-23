@@ -72,7 +72,6 @@ rules:
       and "behaves as expected" do not qualify.
     - Constraints must actually change a design decision. Decorative constraints
       ("must be implemented in language X") are not permitted.
-    - At least one non-goal must be explicit per component spec.
     - Gaps the input did not resolve MUST appear in an explicit open_questions
       section, never silently assumed away.
     - A spec with fewer WHEN/THEN scenarios than (number of requirements x 3) is
