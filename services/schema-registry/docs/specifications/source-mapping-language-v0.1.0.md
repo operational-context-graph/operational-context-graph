@@ -737,11 +737,11 @@ includes `null`. Strings are sequences of Unicode scalar values.
 | `s.lowerAscii()` | none | A copy of `s`. The letters `A` to `Z` become `a` to `z`. All other characters stay the same. |
 | `s.upperAscii()` | none | A copy of `s`. The letters `a` to `z` become `A` to `Z`. All other characters stay the same. |
 | `s.trim()` | none | A copy of `s` without the leading and trailing characters that have the Unicode `White_Space` property. This set is broader than [whitespace](#terms). The zero-width space `U+200B` does not have the property. |
-| `s.replace(old, new)` | `old` and `new` are strings. `old` MUST NOT be empty. | A copy of `s` where each non-overlapping occurrence of `old` is replaced with `new`. The search runs from left to right. `new` can be empty. |
-| `s.split(sep)` | `sep` is a string. `sep` MUST NOT be empty. | A list of the substrings of `s` between the occurrences of `sep`, in order. Adjacent separators produce empty strings. A string without `sep` produces a list with one element, the string itself. |
+| `s.replace(old, new)` | `old` and `new` are strings. | A copy of `s` where each non-overlapping occurrence of `old` is replaced with `new`. The search runs from left to right. `new` can be empty. An empty `old` matches before the first scalar value, between each pair of scalar values, and after the last scalar value. For example, `'abc'.replace('', '-')` is `"-a-b-c-"`, and `''.replace('', '-')` is `"-"`. |
+| `s.split(sep)` | `sep` is a string. | A list of the substrings of `s` between the occurrences of `sep`, in order. Adjacent separators produce empty strings. A string without `sep` produces a list with one element, the string itself. An empty `sep` produces a list with one string for each scalar value of `s`, in order. For example, `'abc'.split('')` is `["a", "b", "c"]`, and `''.split('')` is the empty list. |
 
-An empty `old` or `sep` raises a CEL error. The case functions are ASCII-only on purpose. They do not depend on a locale
-or on Unicode case mapping, so every engine returns the same result.
+The case functions are ASCII-only on purpose. They do not depend on a locale or on Unicode case mapping, so every engine
+returns the same result.
 
 The function `string(x)` rejects a `double`. The CEL language definition does not define the text of a converted
 `double`, and a JSON number becomes an `int` or a `double` depending on how the source system writes it. To build a
