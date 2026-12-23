@@ -11,4 +11,7 @@
 // a container. The token "-" has no special meaning. Assign leaves the record unchanged when it fails.
 //
 // A [Target] is safe for concurrent use. Each evaluation call owns the record that it passes to [Target.Assign].
+//
+// [AppendToken] builds JSON Pointers token by token. All engine packages use it, so program locations, source
+// locations, and lineage escape reference tokens the same way.
 package pointer

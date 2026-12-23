@@ -547,3 +547,34 @@ func TestTargetConcurrentAssign(t *testing.T) {
 	}
 	assert.Equal(t, []string{"items", "0", "name"}, names(target))
 }
+
+// TestAppendToken verifies the shared pointer building rule of the engine: a member name or index becomes exactly one
+// reference token, "~" and "/" are escaped as RFC 6901 defines, and the escaped pointer decodes back to the same
+// tokens. Program locations, source locations, and lineage all rely on this rule.
+func TestAppendToken(t *testing.T) {
+	cases := []struct {
+		base, token, want string
+	}{
+		{"", "a", "/a"},
+		{"", "", "/"},
+		{"/rules", "0", "/rules/0"},
+		{"/a", "b/c", "/a/b~1c"},
+		{"/a", "~key", "/a/~0key"},
+		{"", "~1", "/~01"},
+		{"", "/~", "/~1~0"},
+		{"/x", "\u00e4 \U0001F600", "/x/\u00e4 \U0001F600"},
+	}
+	for _, tc := range cases {
+		// Append the token and compare the text.
+		got := AppendToken(tc.base, tc.token)
+		assert.Equal(t, tc.want, got, "base %q token %q", tc.base, tc.token)
+
+		// Decode the result and check that the last token is the original token. Targets reject empty tokens, so the
+		// round trip applies to the other cases only.
+		target, err := Parse(got)
+		if tc.token != "" {
+			require.NoError(t, err)
+			assert.Equal(t, tc.token, target.tokens[len(target.tokens)-1].name)
+		}
+	}
+}

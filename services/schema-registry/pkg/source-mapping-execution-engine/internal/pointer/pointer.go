@@ -122,6 +122,14 @@ func (t *Target) String() string {
 	return t.text
 }
 
+// AppendToken returns the JSON Pointer base followed by token as one more reference token. It escapes "~" as "~0" and
+// "/" as "~1" in token, so any member name or array index forms exactly one token. base MUST be a valid JSON Pointer,
+// and the empty string stands for the root. Every package of the engine builds pointers with this function, so
+// program locations, source locations, and lineage use one escaping rule.
+func AppendToken(base, token string) string {
+	return string(jsontext.Pointer(base).AppendToken(token))
+}
+
 // Assign assigns value at the target in record, following the target construction rules of the source mapping
 // language. It creates missing intermediate containers: an array when the next token is a canonical array index, and
 // an object otherwise. In an array, a token must be a canonical index that is at most the array length, and the index

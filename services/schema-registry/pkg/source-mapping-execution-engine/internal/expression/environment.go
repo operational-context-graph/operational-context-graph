@@ -2,6 +2,7 @@ package expression
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -33,6 +34,11 @@ const minParserRecursionLimit = 250
 // syntax tree depth. The cel-go parser can recurse more than once for one syntax tree level, for example for a
 // parenthesized operand. The headroom lets the syntax tree validator, not the parser, report the depth limit.
 const parserRecursionFactor = 4
+
+// maxDepthLimit is the largest depth limit that [NewEnvironment] accepts. It keeps the parser recursion limit, which
+// is parserRecursionFactor times the depth limit plus one, inside the int range. The engine applies a much lower
+// ceiling of its own.
+const maxDepthLimit = math.MaxInt/parserRecursionFactor - 1
 
 // Scope selects the variables that an expression can reference. Each scope has its own CEL environment.
 type Scope int
@@ -98,15 +104,15 @@ type Environment struct {
 // overloads. It adds the declarations of lowerAscii, upperAscii, trim, replace, and split from the cel-go strings
 // extension, and no other extension function. The only macro is 'has'. Both variables have the type dyn.
 //
-// NewEnvironment returns an error when scope is not defined, when maxDepth is less than 1, or when cel-go rejects
-// the configuration.
+// NewEnvironment returns an error when scope is not defined, when maxDepth is less than 1 or so large that the parser
+// recursion limit would overflow int, or when cel-go rejects the configuration.
 func NewEnvironment(scope Scope, maxDepth int) (*Environment, error) {
 	// Validate the arguments, so a programming error in the caller fails construction instead of compilation.
 	if !scope.valid() {
 		return nil, fmt.Errorf("expression scope %d is not defined", int(scope))
 	}
-	if maxDepth < 1 {
-		return nil, fmt.Errorf("expression depth limit must be at least 1, got %d", maxDepth)
+	if maxDepth < 1 || maxDepth > maxDepthLimit {
+		return nil, fmt.Errorf("expression depth limit must be from 1 to %d, got %d", maxDepthLimit, maxDepth)
 	}
 
 	// Read the declarations of the accepted string functions from the cel-go strings extension.

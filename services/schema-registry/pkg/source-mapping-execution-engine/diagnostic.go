@@ -64,8 +64,11 @@ var (
 
 // Location is a position inside a transformation program or condition program.
 type Location struct {
-	// Pointer is a JSON Pointer into the program document, such as "/rules/2/from". It is empty when no program member
-	// applies.
+	// Pointer is a JSON Pointer into the program document, such as "/rules/2/from". As in RFC 6901, the empty pointer
+	// is the document root, for example for a transformation program that is not an object or that misses a required
+	// member. It is also empty when no program member applies: for an invalid argument, a canceled call before
+	// decoding, an unsupported engine selection, a malformed program, a program above the size or JSON depth limit,
+	// and every location in a condition program.
 	Pointer string
 
 	// Line is the 1-based line inside an expression. It is 0 when the position does not point into an expression.

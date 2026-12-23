@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/source-mapping-execution-engine/internal/pointer"
 )
 
 // maxIndex is the largest index that RFC 9535 accepts. It is the largest integer that binary64 represents exactly.
@@ -414,18 +416,18 @@ func appendChildren(dst []node, n node, seg segment) []node {
 	case segmentName:
 		if object, ok := n.value.(map[string]any); ok {
 			if member, found := object[seg.name]; found {
-				dst = append(dst, node{value: member, pointer: n.pointer + "/" + escapeToken(seg.name)})
+				dst = append(dst, node{value: member, pointer: pointer.AppendToken(n.pointer, seg.name)})
 			}
 		}
 	case segmentIndex:
 		if array, ok := n.value.([]any); ok && seg.index < int64(len(array)) {
-			dst = append(dst, node{value: array[seg.index], pointer: n.pointer + "/" + strconv.FormatInt(seg.index, 10)})
+			dst = append(dst, node{value: array[seg.index], pointer: pointer.AppendToken(n.pointer, strconv.FormatInt(seg.index, 10))})
 		}
 	case segmentWildcard:
 		switch container := n.value.(type) {
 		case []any:
 			for i, element := range container {
-				dst = append(dst, node{value: element, pointer: n.pointer + "/" + strconv.Itoa(i)})
+				dst = append(dst, node{value: element, pointer: pointer.AppendToken(n.pointer, strconv.Itoa(i))})
 			}
 		case map[string]any:
 			// Sort the names on a separate slice, because Go compares strings by UTF-8 bytes, which is scalar value order.
@@ -435,32 +437,9 @@ func appendChildren(dst []node, n node, seg segment) []node {
 			}
 			slices.Sort(names)
 			for _, name := range names {
-				dst = append(dst, node{value: container[name], pointer: n.pointer + "/" + escapeToken(name)})
+				dst = append(dst, node{value: container[name], pointer: pointer.AppendToken(n.pointer, name)})
 			}
 		}
 	}
 	return dst
-}
-
-// escapeToken escapes a member name as an RFC 6901 reference token: "~" becomes "~0" and "/" becomes "~1".
-func escapeToken(name string) string {
-	// Return names without special characters unchanged, which is the common case and needs no allocation.
-	if !strings.ContainsAny(name, "~/") {
-		return name
-	}
-
-	// Escape each character in one pass, so the "~" that the escape of "/" writes is not escaped again.
-	var b strings.Builder
-	b.Grow(len(name) + 2)
-	for i := range len(name) {
-		switch name[i] {
-		case '~':
-			b.WriteString("~0")
-		case '/':
-			b.WriteString("~1")
-		default:
-			b.WriteByte(name[i])
-		}
-	}
-	return b.String()
 }

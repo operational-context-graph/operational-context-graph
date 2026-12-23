@@ -2,11 +2,12 @@ package expression
 
 import (
 	"strconv"
-	"strings"
 
 	celast "cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/types"
+
+	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/source-mapping-execution-engine/internal/pointer"
 )
 
 // Root identifies the variable that an access chain starts at.
@@ -88,13 +89,12 @@ func (c *accessCollector) visit(e celast.Expr) {
 
 // record adds the chain of root and tokens, or marks an existing chain as dynamic when dynamic is true.
 func (c *accessCollector) record(root Root, tokens []string, dynamic bool) {
-	// Build the JSON Pointer from the escaped tokens.
-	var b strings.Builder
+	// Build the JSON Pointer from the tokens, escaping each one.
+	var p string
 	for _, token := range tokens {
-		b.WriteByte('/')
-		b.WriteString(escapeToken(token))
+		p = pointer.AppendToken(p, token)
 	}
-	key := accessKey{root: root, pointer: b.String()}
+	key := accessKey{root: root, pointer: p}
 
 	// Merge a repeated chain into its first appearance.
 	if i, found := c.index[key]; found {
@@ -165,9 +165,4 @@ func constantToken(e celast.Expr) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// escapeToken escapes a reference token for a JSON Pointer: "~" becomes "~0" and "/" becomes "~1".
-func escapeToken(token string) string {
-	return strings.NewReplacer("~", "~0", "/", "~1").Replace(token)
 }

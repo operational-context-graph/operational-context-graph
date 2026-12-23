@@ -2,14 +2,15 @@ package expression
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// TestNewEnvironmentRejectsInvalidArguments verifies that environment construction fails for an undefined scope and
-// for a depth limit below one level. The compiler builds its environments at construction, so a programming error
+// TestNewEnvironmentRejectsInvalidArguments verifies that environment construction fails for an undefined scope, for
+// a depth limit below one level, and for a depth limit whose parser recursion limit would overflow int. The compiler builds its environments at construction, so a programming error
 // must surface there and not at the first compilation.
 func TestNewEnvironmentRejectsInvalidArguments(t *testing.T) {
 	tests := []struct {
@@ -21,6 +22,8 @@ func TestNewEnvironmentRejectsInvalidArguments(t *testing.T) {
 		{name: "unknown scope", scope: ScopeIteration + 1, maxDepth: defaultMaxDepth},
 		{name: "zero depth", scope: ScopeCondition, maxDepth: 0},
 		{name: "negative depth", scope: ScopeCondition, maxDepth: -1},
+		{name: "depth above the overflow bound", scope: ScopeCondition, maxDepth: maxDepthLimit + 1},
+		{name: "largest int depth", scope: ScopeCondition, maxDepth: math.MaxInt},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -40,6 +43,11 @@ func TestNewEnvironmentReportsConfiguration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ScopeIteration, env.Scope())
 	assert.Equal(t, 128, env.MaxDepth())
+
+	// The largest accepted depth limit builds, because its parser recursion limit still fits into int.
+	env, err = NewEnvironment(ScopeCondition, maxDepthLimit)
+	require.NoError(t, err)
+	assert.Equal(t, maxDepthLimit, env.MaxDepth())
 }
 
 // TestItemVariableByScope verifies the variables of the three environments of design decision 4. The variable item
