@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Category classifies a [Diagnostic] by the kind of failure it reports. Callers branch on a category with [errors.Is]
@@ -113,7 +114,10 @@ func newCanceledDiagnostic(cause error, program Location, sourcePointer string) 
 
 // Error returns a stable, non-empty description in the form
 // "category: message program=/pointer line=N column=N source=/pointer". Parts that are empty or zero are omitted.
-// Values that contain a space, a quote, an equals sign, or a control character are quoted.
+//
+// Pointer values that contain a space, a quote, an equals sign, a backslash, or a control character are quoted. The
+// message is quoted when it contains a quote, a control character, or whitespace other than a plain space. The source
+// pointer is a JSON Pointer, so it can contain member names of the source record.
 func (d *Diagnostic) Error() string {
 	// Guard against a nil receiver, because callers can hold a nil *Diagnostic inside an error value.
 	if d == nil {
@@ -129,7 +133,7 @@ func (d *Diagnostic) Error() string {
 	}
 	if d.Message != "" {
 		b.WriteString(": ")
-		b.WriteString(d.Message)
+		b.WriteString(messageValue(d.Message))
 	}
 
 	// Append the program location, one key=value pair per non-empty part.
@@ -152,6 +156,22 @@ func (d *Diagnostic) Error() string {
 		b.WriteString(logfmtValue(d.SourcePointer))
 	}
 	return b.String()
+}
+
+// messageValue returns message ready for the text of [Diagnostic.Error]. It quotes the message with [strconv.Quote]
+// when the message contains a quote, a control character, or whitespace other than a plain space, so one diagnostic
+// always stays on one line and the message cannot imitate a key=value pair with a quote. Every other message, including
+// messages with plain spaces and non-ASCII text, stays unchanged.
+func messageValue(message string) string {
+	// Scan for a character that would break the single-line form of the text.
+	for _, r := range message {
+		if r == '"' || unicode.IsControl(r) || (unicode.IsSpace(r) && r != ' ') {
+			return strconv.Quote(message)
+		}
+	}
+
+	// No such character found, so the message is safe to write unchanged.
+	return message
 }
 
 // logfmtValue returns value ready for a key=value pair in [Diagnostic.Error]. It quotes the value with [strconv.Quote]

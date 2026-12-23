@@ -164,7 +164,7 @@ func TestCanceledDiagnosticWithoutCause(t *testing.T) {
 
 // TestDiagnosticErrorBoundaryValues checks the diagnostics contract for Error: a non-empty, stable string in the form
 // "category: message program=... line=... column=... source=..." for empty, partial, and full diagnostics, with
-// quoting for ambiguous pointer values.
+// quoting for ambiguous pointer values and for messages that could break the single-line form.
 func TestDiagnosticErrorBoundaryValues(t *testing.T) {
 	var nilDiagnostic *Diagnostic
 
@@ -243,6 +243,36 @@ func TestDiagnosticErrorBoundaryValues(t *testing.T) {
 			"non-ASCII pointer stays unquoted",
 			&Diagnostic{Category: CategoryMissing, SourcePointer: "/é/😀"},
 			"missing source=/é/😀",
+		},
+		{
+			"message with a newline is quoted",
+			&Diagnostic{Category: CategoryExpression, Message: "a\nb", Program: Location{Pointer: "/p"}},
+			`expression: "a\nb" program=/p`,
+		},
+		{
+			"message with a tab is quoted",
+			&Diagnostic{Category: CategoryExpression, Message: "a\tb"},
+			`expression: "a\tb"`,
+		},
+		{
+			"message with a no-break space is quoted",
+			&Diagnostic{Category: CategoryExpression, Message: "a\u00a0b"},
+			`expression: "a\u00a0b"`,
+		},
+		{
+			"message with a quote is quoted",
+			&Diagnostic{Category: CategoryExpression, Message: `say "x" source=/y`},
+			`expression: "say \"x\" source=/y"`,
+		},
+		{
+			"message with a control character is quoted",
+			&Diagnostic{Category: CategoryExpression, Message: "a\x00b"},
+			`expression: "a\x00b"`,
+		},
+		{
+			"message with plain spaces and non-ASCII stays unquoted",
+			&Diagnostic{Category: CategoryExpression, Message: "unknown função é"},
+			"expression: unknown função é",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
