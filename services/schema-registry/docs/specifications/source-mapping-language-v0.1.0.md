@@ -202,8 +202,8 @@ A JSON value is an object, an array, a string, a number, `true`, `false`, or `nu
 - A string is a sequence of Unicode scalar values. See [Valid strings](#valid-strings).
 - A number is an arbitrary-precision decimal value. The language does not limit its magnitude or precision. Expressions
   limit it. See [Numbers in expressions](#numbers-in-expressions).
-- The language has no implicit conversions between JSON types. Expressions compare an `int` and a `double` by value. See
-  [Numbers in expressions](#numbers-in-expressions).
+- The language has no implicit conversions between JSON types. Expressions compare an `int` and a `double` by value,
+  within the type checking rules of [Numbers in expressions](#numbers-in-expressions).
 
 ### Valid strings
 
@@ -782,9 +782,20 @@ A number that no expression reads never fails this conversion check.
 CEL does not convert between `int` and `double` implicitly in arithmetic. For example, `source.temperature_f - 32.0` fails
 when `temperature_f` is an `int`. Use `double(source.temperature_f) - 32.0` instead.
 
-Equality, ordering, and membership are different. They compare an `int` and a `double` by their mathematical value, as
-CEL defines. The expressions `1 == 1.0` and `1 < 1.5` are both `true`, and `1 in [1.0, 2.0]` is `true`. These
-comparisons convert no value. A comparison does not depend on whether a source system writes `1` or `1.0`.
+Comparisons follow the CEL type checker. The type checker knows the type of a literal, but `source` and `item` values
+have the type `dyn`. The rules therefore depend on the static types of the operands:
+
+- Ordering with `<`, `<=`, `>`, and `>=` compares an `int` and a `double` by their mathematical value. The expressions
+  `1 < 1.5` and `1.0 >= 1` are both `true`.
+- Equality with `==` and `!=` and membership with `in` compare an `int` and a `double` by their mathematical value at
+  evaluation. This applies when at least one operand has the type `dyn`. For example, `source.count == 1.0` and
+  `source.count in [1.0, 2.0]` are both `true` when `count` is `1`.
+- Equality and membership fail at compilation when the static types differ. This applies to `1 == 1.0`,
+  `1 in [1.0, 2.0]`, `[1] == [1.0]`, and `{'k': 1} == {'k': 1.0}`. To compare such literals, convert one operand,
+  for example `double(1) == 1.0`.
+
+These comparisons convert no value. A comparison of a source value does not depend on whether a source system writes
+`1` or `1.0`.
 
 Arithmetic with `int` and `double` uses the semantics of CEL. This means binary floating-point arithmetic for `double`.
 The source mapping language does not provide exact decimal arithmetic or arithmetic beyond 64 bits. A source mapping
