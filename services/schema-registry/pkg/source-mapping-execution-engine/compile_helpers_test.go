@@ -120,19 +120,11 @@ func nestedValueProgram(levels int) string {
 	return singleRuleProgram(`{"target": "/deep", "value": ` + value + `}`)
 }
 
-// decodeJSON decodes text with the permissive strictjson options of the engine, so tests compare compiled literals
-// with values in the same representation.
+// decodeJSON decodes text with the permissive strictjson options that the engine uses for source records, so tests
+// compare compiled literals with values in the same representation.
 func decodeJSON(t *testing.T, text string) any {
 	t.Helper()
-	options := strictjson.DefaultOptions()
-	options.MaxBytes = strictjson.NoLimit
-	options.MaxDepth = strictjson.NoLimit
-	options.MaxObjectMembers = strictjson.NoLimit
-	options.MaxArrayEntries = strictjson.NoLimit
-	options.MaxStringBytes = strictjson.NoLimit
-	options.AllowNoncharacters = true
-	options.AllowUnboundedNumbers = true
-	value, err := strictjson.ParseWithOptions([]byte(text), options)
+	value, err := strictjson.ParseWithOptions([]byte(text), recordOptions())
 	require.NoError(t, err)
 	return value
 }
