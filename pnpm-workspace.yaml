@@ -4,4 +4,4 @@ minimumReleaseAgeExclude:
   - tar@8.1.4
 overrides:
   cross-spawn: "8.0.0"
-  tar: ">=8.1.4"
+  tar: "8.2.1"
