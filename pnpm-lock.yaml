@@ -354,8 +354,8 @@ packages:
     resolution: {integrity: sha512-/Ce6KNm3vIbWdMlNna6RVIZ/ICQxnJxCicet5LBKK9ZffBkqzDw0xh9EiKSljdRtiIQ1S1z4YgcscUUGzNCWrA==}
     engines: {node: '>=22'}
 
-  chardet@2.2.0:
-    resolution: {integrity: sha512-rddelWYNPRrXq6PtNEN2S3f6t9ILzvqaN5pVgi4kqt9jHQaXIial9PznB5iSPVlQSLNaaH22ItWz3EJtQ10+OA==}
+  chardet@2.2.3:
+    resolution: {integrity: sha512-UB6D/2JZKb4nm80yAIxutimuzzAVbujZSxxjMHhNI3OlLItLAfbiBat/ueMage7BPXDeif9GEf36B5XJaULCrg==}
 
   cli-cursor@5.0.0:
     resolution: {integrity: sha512-aCj4O5wKyszjMmDT4tZj93kxyydN/K5zPWSCe6/0AV/AA1pqe5ZBIw0a2ZfPQV7lL5/yb5HsUreJ6UFAF1tEQw==}
@@ -482,8 +482,8 @@ packages:
     resolution: {integrity: sha512-yDPMNjp4WyfYBkHnjIRLfca1i6KMyGCtsVgoKe/z1+6vukgaENdgGBZt+ZmKPc4gavvEZ5OgHfHdrazhgNyG7w==}
     engines: {node: '>=12'}
 
-  tar@8.1.10:
-    resolution: {integrity: sha512-2IlAw0dLp0+kNuJYBrd8mqvIWu7TBJUY3+C0iJW2FvjIKGlzxwVVGN37xrdjvMzCmwxBgDSSYUjJa5LvAvw5Cg==}
+  tar@8.2.2:
+    resolution: {integrity: sha512-SD0n5qq4mQyn/g6I2TpxzUPzMiCquZOH2E6dRmJ/E9PfV6XFz9Al2lKnGjFIBEVG69k8xnkBCmw+RmD1y7M90w==}
     engines: {node: '>=22'}
 
   tinyglobby@0.2.17:
@@ -560,7 +560,7 @@ snapshots:
 
   '@inquirer/external-editor@3.1.2':
     dependencies:
-      chardet: 2.2.0
+      chardet: 2.2.3
       iconv-lite: 0.7.3
 
   '@inquirer/figures@2.1.1': {}
@@ -626,7 +626,7 @@ snapshots:
 
   chalk@6.0.1: {}
 
-  chardet@2.2.0: {}
+  chardet@2.2.3: {}
 
   cli-cursor@5.0.0:
     dependencies:
@@ -717,7 +717,7 @@ snapshots:
   skills@1.10.1:
     dependencies:
       nostics: 1.4.0
-      tar: 8.1.10
+      tar: 8.2.2
       yaml: 2.9.1
 
   stdin-discarder@0.3.2: {}
@@ -731,7 +731,7 @@ snapshots:
     dependencies:
       ansi-regex: 6.6.0
 
-  tar@8.1.10: {}
+  tar@8.2.2: {}
 
   tinyglobby@0.2.17:
     dependencies:
