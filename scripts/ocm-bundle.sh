@@ -25,12 +25,11 @@ set -euo pipefail
 VERSION="${1:?version argument required}"
 # OCM and helm both require strict semver. CI dev builds pass dev.YYYYMMDD-sha;
 # normalize to 0.0.0-dev.YYYYMMDD-sha so both tools accept it.
-if echo "$VERSION" | grep -qE '^dev\.'; then
+if [[ "$VERSION" == dev.* ]]; then
   VERSION="0.0.0-${VERSION}"
 fi
 SIGN_KEY="${SIGN_KEY:-/tmp/ocg-signing-key.pem}"
 SKIP_SIGN="${SKIP_SIGN:-0}"
-OCM_SERVICES="data-ingestion telemetry-store inventory-store inventory-connector"
 OCM_COMPONENT="github.com/operational-context-graph/operational-context-graph"
 OCM_CTF="ctf::./bin/ctf//"
 
@@ -38,14 +37,14 @@ OCM_CTF="ctf::./bin/ctf//"
 # Prerequisites
 # ---------------------------------------------------------------------------
 
-for tool in ocm helm yq python3; do
+for tool in ocm helm yq jq python3; do
   command -v "$tool" >/dev/null 2>&1 || { echo "error: $tool: not found" >&2; exit 1; }
 done
 
-if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
-  echo "error: VERSION '$VERSION' must be X.Y.Z semver (optionally with pre-release suffix)" >&2
-  exit 1
-fi
+# shellcheck source=scripts/ocm-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ocm-lib.sh"
+
+require_version VERSION "$VERSION"
 
 if [ "$SKIP_SIGN" != "1" ]; then
   if [ ! -s "$SIGN_KEY" ]; then
@@ -64,6 +63,11 @@ for svc in $OCM_SERVICES; do
     echo "error: $tar: missing or empty — run 'make ocm-dev-images' or pull images first" >&2
     exit 1
   fi
+  listing=$(tar -tf "$tar" 2>/dev/null || true)
+  for entry in oci-layout index.json; do
+    grep -qxE "(\./)?${entry}" <<<"$listing" \
+      || { echo "error: $svc: $tar has no ${entry} at its root; it is not an OCI image layout" >&2; exit 1; }
+  done
   count=$(tar -xOf "$tar" index.json 2>/dev/null \
     | python3 -c 'import sys,json; d=json.load(sys.stdin); print(len(d["manifests"]))' 2>/dev/null \
     || echo "ERR")
@@ -82,7 +86,7 @@ echo "preflight: OK (VERSION=${VERSION} SKIP_SIGN=${SKIP_SIGN})"
 # ---------------------------------------------------------------------------
 
 helm dependency update helm/
-helm package helm/ -d bin/ --version "$VERSION"
+helm package helm/ -d bin/ --version "$VERSION" --app-version "$VERSION"
 
 {
   echo "version: \"${VERSION}\""
@@ -98,13 +102,16 @@ helm package helm/ -d bin/ --version "$VERSION"
 yq . bin/bundle-manifest.yaml >/dev/null
 echo "build: bundle-manifest.yaml OK"
 
+# One Helm values block per service, in the shape the umbrella chart reads:
+# <service>.image.repository and <service>.image.digest. After a transfer, all
+# images of the bundle live in one repository and only the digest tells them
+# apart, so every service gets the same repository placeholder.
 {
-  # shellcheck disable=SC2016
-  printf 'imageDefaults:\n  repository: ${IMAGE_REPOSITORY}\nimages:\n'
   for svc in $OCM_SERVICES; do
     digest=$(tar -xOf "bin/images/${svc}.oci.tar" index.json 2>/dev/null \
       | python3 -c 'import sys,json; m=json.load(sys.stdin)["manifests"][0]; print(m["digest"])' 2>/dev/null)
-    printf '  %s:\n    digest: "%s"\n' "$svc" "$digest"
+    # shellcheck disable=SC2016
+    printf '%s:\n  image:\n    repository: ${IMAGE_REPOSITORY}\n    digest: "%s"\n' "$svc" "$digest"
   done
 } > bin/image-values.yaml
 
@@ -141,6 +148,28 @@ for svc in $OCM_SERVICES; do
     exit 1
   fi
 done
+
+# Every key that image-values.yaml sets must exist in the service chart, or Helm
+# ignores it silently and the install falls back to the mutable tag.
+echo "inspect: checking image-values keys against the packaged chart..."
+for svc in $OCM_SERVICES; do
+  chart_values=$(tar -xOf "bin/operational-context-graph-${VERSION}.tgz" \
+    "operational-context-graph/charts/${svc}/values.yaml")
+  for key in repository digest; do
+    if [ "$(printf '%s\n' "$chart_values" | yq ".image | has(\"${key}\")")" != "true" ]; then
+      echo "error: $svc: chart has no image.${key} value; image-values.yaml cannot set it" >&2
+      exit 1
+    fi
+  done
+  if [ "$(yq ".\"${svc}\".image.digest" bin/image-values.yaml)" != "$(yq ".imageDigests.\"${svc}\"" bin/bundle-manifest.yaml)" ]; then
+    echo "error: $svc: digest in image-values.yaml differs from bundle-manifest.yaml" >&2
+    exit 1
+  fi
+done
+
+# `ocm verify` passes when images are missing or stored as opaque tar blobs, so
+# check the content of the CTF explicitly.
+scripts/ocm-check-bundle.sh "${OCM_CTF}${OCM_COMPONENT}:${VERSION}"
 echo "inspect: OK"
 
 if [ "$SKIP_SIGN" = "1" ]; then

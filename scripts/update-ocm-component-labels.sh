@@ -3,6 +3,9 @@
 #
 # Reads the resolved component versions from the environment and upserts a
 # labels block on the first component entry. Any existing labels are replaced.
+# The services are the ociImage resources of the constructor (see
+# scripts/ocm-services.sh). Each service needs a variable V_<NAME>, where <NAME>
+# is the service name in upper case with "-" replaced by "_".
 #
 # Usage:
 #   V_DATA_INGESTION=1.2.3 \
@@ -11,35 +14,23 @@
 #   V_TELEMETRY_STORE=0.3.0 \
 #   scripts/update-ocm-component-labels.sh
 #
-# Required env:
-#   V_DATA_INGESTION
-#   V_INVENTORY_CONNECTOR
-#   V_INVENTORY_STORE
-#   V_TELEMETRY_STORE
-#
 # Stages the modified file with git add; caller is responsible for committing.
 
 set -euo pipefail
 
 CONSTRUCTOR=".ocm/component-constructor.yaml"
 
-: "${V_DATA_INGESTION:?V_DATA_INGESTION is required}"
-: "${V_INVENTORY_CONNECTOR:?V_INVENTORY_CONNECTOR is required}"
-: "${V_INVENTORY_STORE:?V_INVENTORY_STORE is required}"
-: "${V_TELEMETRY_STORE:?V_TELEMETRY_STORE is required}"
-
 [ -f "$CONSTRUCTOR" ] || { echo "error: $CONSTRUCTOR not found" >&2; exit 1; }
 
-# Replace (or insert) the labels block under components[0].
-# yq path: .components[0].labels
-yq -i '
-  .components[0].labels = [
-    {"name": "component.version/data-ingestion",      "value": env(V_DATA_INGESTION)},
-    {"name": "component.version/inventory-connector", "value": env(V_INVENTORY_CONNECTOR)},
-    {"name": "component.version/inventory-store",     "value": env(V_INVENTORY_STORE)},
-    {"name": "component.version/telemetry-store",     "value": env(V_TELEMETRY_STORE)}
-  ]
-' "$CONSTRUCTOR"
+# Replace (or insert) the labels block under components[0], one label per service.
+yq -i '.components[0].labels = []' "$CONSTRUCTOR"
+while IFS= read -r svc; do
+  var="V_$(printf '%s' "$svc" | tr 'a-z-' 'A-Z_')"
+  value="${!var:-}"
+  [ -n "$value" ] || { echo "error: ${var} is required for service ${svc}" >&2; git checkout -- "$CONSTRUCTOR" 2>/dev/null || true; exit 1; }
+  NAME="component.version/${svc}" VALUE="$value" yq -i \
+    '.components[0].labels += [{"name": strenv(NAME), "value": strenv(VALUE)}]' "$CONSTRUCTOR"
+done < <("$(dirname "${BASH_SOURCE[0]}")/ocm-services.sh")
 
 echo "OCM labels updated:"
 yq '.components[0].labels' "$CONSTRUCTOR"

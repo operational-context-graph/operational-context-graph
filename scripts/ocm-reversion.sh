@@ -5,8 +5,10 @@
 # all resources, builds a new CTF at the release version from the extracted
 # artifacts, signs, and verifies.
 #
-# Only the component version changes. Resource versions are preserved from the
-# dev descriptor — they reflect the actual image tags built and tested in CI.
+# The release bundle never shows a dev version. The component version, every
+# resource version, the version in the bundle manifest, and the version and
+# appVersion of the chart all become the release version. Image and blob content
+# stays identical to the dev bundle, and scripts/ocm-check-bundle.sh checks that.
 #
 # Stages: fetch → verify-source → extract → build → sign → verify
 #
@@ -33,21 +35,21 @@ SOURCE_REGISTRY="${3:?source-registry argument required}"
 
 SIGN_KEY="${SIGN_KEY:-/tmp/ocg-signing-key.pem}"
 OCM_COMPONENT="github.com/operational-context-graph/operational-context-graph"
-OCM_SERVICES="data-ingestion telemetry-store inventory-store inventory-connector"
 WORKSPACE="bin/reversion-workspace"
 
 # ---------------------------------------------------------------------------
 # Prerequisites
 # ---------------------------------------------------------------------------
 
-for tool in ocm helm yq jq; do
+for tool in ocm helm yq jq tar; do
   command -v "$tool" >/dev/null 2>&1 || { echo "error: $tool: not found" >&2; exit 1; }
 done
 
-if ! echo "$RELEASE_VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
-  echo "error: RELEASE_VERSION '$RELEASE_VERSION' must start with X.Y.Z semver" >&2
-  exit 1
-fi
+# shellcheck source=scripts/ocm-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ocm-lib.sh"
+
+require_version DEV_VERSION "$DEV_VERSION"
+require_version RELEASE_VERSION "$RELEASE_VERSION"
 
 if [ ! -s "$SIGN_KEY" ]; then
   echo "error: SIGN_KEY='$SIGN_KEY' does not exist or is empty" >&2
@@ -80,13 +82,19 @@ echo "fetch: OK"
 # Stage 2: verify-source — confirm dev CTF signature before trusting content
 # ---------------------------------------------------------------------------
 
-DEV_REF="${DEV_CTF}${OCM_COMPONENT}:${DEV_VERSION}"
+# Pin the reference to the signed digest of the descriptor. Every later read of
+# the dev bundle then fails unless the descriptor is the one the signature
+# covers, and every resource download is checked against the digest recorded in
+# that descriptor. The signature does not cover access.localReference, so an
+# unpinned download could be redirected to other content.
+DEV_REF=$(pin_ref "${DEV_CTF}${OCM_COMPONENT}:${DEV_VERSION}" ocg-sig) \
+  || { echo "error: dev bundle has no ocg-sig signature" >&2; exit 1; }
 
 echo "verify-source: verifying dev CTF signature..."
 ocm verify component-version \
   --signature ocg-sig \
   "${DEV_REF}"
-echo "verify-source: OK"
+echo "verify-source: OK (pinned to the signed descriptor digest)"
 
 # ---------------------------------------------------------------------------
 # Stage 3: extract — read resource versions from descriptor, download artifacts
@@ -95,38 +103,19 @@ echo "verify-source: OK"
 rm -rf "${WORKSPACE}"
 mkdir -p "${WORKSPACE}"
 
-echo "extract: reading resource versions from dev descriptor..."
+echo "extract: reading the dev descriptor..."
 DESCRIPTOR_JSON=$(ocm get component-version "${DEV_REF}" -o json | jq -e '.[0]') || {
   echo "error: unexpected 'ocm get component-version' output; expected a non-empty array" >&2
   exit 1
 }
 
-get_resource_version() {
-  local name="$1"
-  local v
-  v=$(echo "$DESCRIPTOR_JSON" \
-    | jq -r --arg name "$name" \
-        '.component.resources[] | select(.name == $name) | .version')
-  if [ -z "$v" ] || [ "$v" = "null" ]; then
+for name in $OCM_SERVICES chart bundle-manifest image-values; do
+  if ! jq -e --arg name "$name" '.component.resources[] | select(.name == $name)' \
+      <<<"$DESCRIPTOR_JSON" >/dev/null; then
     echo "error: resource '${name}' not found in dev descriptor" >&2
     exit 1
   fi
-  echo "$v"
-}
-
-declare -A RES_VERSIONS
-for svc in $OCM_SERVICES; do
-  _ver=$(get_resource_version "$svc") || exit 1
-  RES_VERSIONS[$svc]="${_ver}"
-  echo "  ${svc}: ${RES_VERSIONS[$svc]}"
 done
-
-V_CHART=$(get_resource_version "chart") || exit 1
-V_BUNDLE_MANIFEST=$(get_resource_version "bundle-manifest") || exit 1
-V_IMAGE_VALUES=$(get_resource_version "image-values") || exit 1
-echo "  chart: ${V_CHART}"
-echo "  bundle-manifest: ${V_BUNDLE_MANIFEST}"
-echo "  image-values: ${V_IMAGE_VALUES}"
 
 echo "extract: downloading resources from dev CTF..."
 
@@ -165,6 +154,22 @@ if [ -z "$HELM_TGZ" ]; then
   exit 1
 fi
 
+# The chart carries its version in Chart.yaml. Repackage it at the release
+# version. Only version and appVersion change.
+CHART_SRC="${WORKSPACE}/chart-src"
+rm -rf "$CHART_SRC" "${WORKSPACE}/chart-release"
+mkdir -p "$CHART_SRC" "${WORKSPACE}/chart-release"
+safe_untar "$HELM_TGZ" "$CHART_SRC"
+CHART_ROOT=$(find "$CHART_SRC" -mindepth 1 -maxdepth 1 -type d | head -1)
+helm package "$CHART_ROOT" \
+  --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" \
+  -d "${WORKSPACE}/chart-release" >/dev/null
+HELM_TGZ=$(find "${WORKSPACE}/chart-release" -name "*.tgz" | head -1)
+[ -n "$HELM_TGZ" ] || { echo "error: helm package produced no chart archive" >&2; exit 1; }
+
+# The bundle manifest records the bundle version.
+RELEASE_VERSION="$RELEASE_VERSION" yq -i '.version = strenv(RELEASE_VERSION)' "${WORKSPACE}/bundle-manifest.yaml"
+
 CONSTRUCTOR="${WORKSPACE}/component-constructor.yaml"
 cat > "$CONSTRUCTOR" <<YAML
 components:
@@ -180,9 +185,10 @@ for svc in $OCM_SERVICES; do
   cat >> "$CONSTRUCTOR" <<YAML
       - name: ${svc}
         type: ociImage
-        version: "${RES_VERSIONS[$svc]}"
+        version: "${RELEASE_VERSION}"
         input:
-          type: ociImage
+          type: Dir/v1
+          mediaType: application/vnd.ocm.software.oci.layout.v1+tar
           path: ${WORKSPACE}/${svc}-oci
 YAML
 done
@@ -190,33 +196,35 @@ done
 cat >> "$CONSTRUCTOR" <<YAML
       - name: chart
         type: helmChart
-        version: "${V_CHART}"
+        version: "${RELEASE_VERSION}"
         input:
-          type: helm
+          type: Helm/v1
           path: ${HELM_TGZ}
       - name: bundle-manifest
         type: blob
-        version: "${V_BUNDLE_MANIFEST}"
+        version: "${RELEASE_VERSION}"
         input:
-          type: file
+          type: File/v1
           mediaType: application/yaml
           path: ${WORKSPACE}/bundle-manifest.yaml
       - name: image-values
         type: blob
-        version: "${V_IMAGE_VALUES}"
+        version: "${RELEASE_VERSION}"
         input:
-          type: file
+          type: File/v1
           mediaType: application/yaml
           path: ${WORKSPACE}/image-values.yaml
 YAML
 
-# Carry labels forward from dev descriptor via yq (reads JSON array from env)
-LABELS_JSON=$(echo "$DESCRIPTOR_JSON" | jq '.component.labels // []')
-if [ "$LABELS_JSON" != "[]" ]; then
-  LABELS_JSON="$LABELS_JSON" yq -i \
+# Component labels come from the committed constructor, not from the dev
+# descriptor. The signature does not cover labels unless they are marked as
+# signing labels, so the dev descriptor is not a trusted source for them.
+CONSTRUCTOR_LABELS=$(yq -o=json '.components[0].labels // []' .ocm/component-constructor.yaml)
+if [ "$CONSTRUCTOR_LABELS" != "[]" ]; then
+  LABELS_JSON="$CONSTRUCTOR_LABELS" yq -i \
     '.components[0].labels = (strenv(LABELS_JSON) | fromjson)' \
     "$CONSTRUCTOR"
-  echo "build: labels carried forward from dev descriptor"
+  echo "build: labels taken from .ocm/component-constructor.yaml"
 fi
 
 rm -rf bin/ctf/
@@ -225,6 +233,13 @@ VERSION="$RELEASE_VERSION" ocm add component-version \
   --constructor "$CONSTRUCTOR" \
   --repository "ctf::./bin/ctf/"
 echo "build: OK"
+
+# `ocm verify` passes when images are missing or stored as opaque tar blobs, so
+# check the content explicitly: every image must be an OCI artifact, and every
+# content must match the dev bundle, except for the version fields.
+scripts/ocm-check-bundle.sh \
+  "ctf::./bin/ctf//${OCM_COMPONENT}:${RELEASE_VERSION}" \
+  "${DEV_REF}"
 
 # ---------------------------------------------------------------------------
 # Stage 5: sign
