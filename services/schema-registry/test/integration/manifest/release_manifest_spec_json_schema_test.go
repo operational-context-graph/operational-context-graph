@@ -15,10 +15,12 @@ const manifestSchemaURL = "https://example.test/schema-release-manifest-v0.1.0.j
 
 func loadManifestJSONSchema(t *testing.T) *jsonschema.Compiler {
 	t.Helper()
+	// Load the repository schema as JSON before registering it under a stable resource URL.
 	schemaBytes, err := os.ReadFile("../../../docs/specifications/schema-release-manifest-v0.1.0.json")
 	require.NoError(t, err)
 	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaBytes))
 	require.NoError(t, err)
+	// Enable format assertions so URI constraints participate in structural validation.
 	compiler := jsonschema.NewCompiler()
 	compiler.AssertFormat()
 	require.NoError(t, compiler.AddResource(manifestSchemaURL, document))
@@ -27,6 +29,7 @@ func loadManifestJSONSchema(t *testing.T) *jsonschema.Compiler {
 
 func compileManifestJSONSchema(t *testing.T, compiler *jsonschema.Compiler, definition string) *jsonschema.Schema {
 	t.Helper()
+	// Select either the complete document or one reusable definition from the registered schema.
 	location := manifestSchemaURL
 	if definition != "" {
 		location += "#/$defs/" + definition
@@ -39,6 +42,7 @@ func compileManifestJSONSchema(t *testing.T, compiler *jsonschema.Compiler, defi
 // TestManifestJSONSchemaValidFixtures checks existing manifest fixtures against the version 0.1.0 JSON Schema.
 // It validates parsed structure, not canonical bytes, artifact content, or release history.
 func TestManifestJSONSchemaValidFixtures(t *testing.T) {
+	// Compile the complete specification schema once for the known-valid fixture table.
 	compiler := loadManifestJSONSchema(t)
 	schema := compileManifestJSONSchema(t, compiler, "")
 	tests := []struct {
@@ -52,6 +56,7 @@ func TestManifestJSONSchemaValidFixtures(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			// Decode the fixture's JSON structure, then validate it independently of production manifest parsing.
 			document, err := jsonschema.UnmarshalJSON(bytes.NewReader(corpus.ReadFixture(t, test.file)))
 			require.NoError(t, err)
 			require.NoError(t, schema.Validate(document))

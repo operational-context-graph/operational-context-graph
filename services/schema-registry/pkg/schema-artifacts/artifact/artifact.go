@@ -3,6 +3,7 @@ package artifact
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"mime"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/piprate/json-gold/ld"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	schemaartifacts "github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts"
 	"github.com/operational-context-graph/operational-context-graph/services/schema-registry/pkg/schema-artifacts/offline"
@@ -207,16 +209,33 @@ func (a Artifact) ValidatePayloadFormat() error {
 //
 // Invalid JSON, unsupported dialects, malformed payloads, and unresolved references return errors.
 func (a Artifact) ValidatePayloadFormatWithCatalog(catalog map[string]any) error {
+	// Adapt the exact catalog to both standards loaders, then reuse the shared validation phases.
+	return a.ValidatePayloadFormatWithLoaders(offline.CatalogJSONSchemaLoader(catalog), offline.CatalogJSONLDLoader(catalog))
+}
+
+// ValidatePayloadFormatWithLoaders validates payloads using caller-owned offline document loaders.
+// Nil loaders reject external lookups; built-in JSON Schema dialects remain available.
+// Loaders MUST resolve only the selected release's catalog without network, filesystem, or environment access.
+// Loaded documents MUST pass strict JSON, integrity, ownership, and selected-release membership checks.
+// JSON-LD loaders MUST return independent documents with encoding/json-compatible float64 numbers.
+// Callers MUST separately validate artifact identity and byte integrity.
+func (a Artifact) ValidatePayloadFormatWithLoaders(schemaLoader jsonschema.URLLoader, contextLoader ld.DocumentLoader) error {
+	// Reject malformed or over-limit JSON before either standards library receives the decoded value.
 	value, err := strictjson.Parse(a.PayloadBytes)
 	if err != nil {
 		return err
 	}
 	switch a.Kind {
 	case KindSchema:
+		// Check the schema media type and install only the caller's loader or the deny-all default.
 		if a.Payload.MediaType != SchemaMediaType {
 			return fmt.Errorf("schema payload must use %s", SchemaMediaType)
 		}
-		compiler := offline.NewCatalogJSONSchemaCompiler(catalog)
+		compiler := offline.NewJSONSchemaCompiler()
+		if schemaLoader != nil {
+			compiler.UseLoader(schemaLoader)
+		}
+		// Register the immutable document base, resolve references, and require the supported schema dialect.
 		if err := compiler.AddResource(a.CanonicalURI, value); err != nil {
 			return fmt.Errorf("add schema resource: %w", err)
 		}
@@ -228,6 +247,7 @@ func (a Artifact) ValidatePayloadFormatWithCatalog(catalog map[string]any) error
 			return errors.New("JSON Schema must use Draft 2020-12")
 		}
 	case KindContext:
+		// Require a profiled JSON-LD context document before configuring its offline expansion.
 		if a.Payload.MediaType != ContextMediaType {
 			return fmt.Errorf("context payload must use %s", ContextMediaType)
 		}
@@ -235,8 +255,18 @@ func (a Artifact) ValidatePayloadFormatWithCatalog(catalog map[string]any) error
 		if !ok || object["@context"] == nil {
 			return errors.New("JSON-LD context must contain @context")
 		}
-		options := ld.NewJsonLdOptions("")
-		options.DocumentLoader = offline.CatalogJSONLDLoader(catalog)
+		// Relative root context references resolve against this immutable document, not the process environment.
+		options := ld.NewJsonLdOptions(a.CanonicalURI)
+		options.DocumentLoader = offline.JSONLDLoader{}
+		if contextLoader != nil {
+			options.DocumentLoader = contextLoader
+		}
+		// JSON-Gold expects encoding/json's float64 values, including the JSON-LD 1.1 version marker.
+		// Strict parsing above rejects duplicates, unsafe numbers, and structural overflow before this conversion.
+		if err := json.Unmarshal(a.PayloadBytes, &value); err != nil {
+			return fmt.Errorf("decode JSON-LD context: %w", err)
+		}
+		// Validate context semantics without changing stored bytes or interpreting program resources.
 		if _, err := ld.NewJsonLdProcessor().Expand(value, options); err != nil {
 			return fmt.Errorf("validate JSON-LD context: %w", err)
 		}

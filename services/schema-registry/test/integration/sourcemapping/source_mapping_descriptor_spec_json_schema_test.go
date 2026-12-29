@@ -17,10 +17,12 @@ const descriptorSchemaURL = "https://example.test/source-mapping-descriptor-v0.1
 
 func loadDescriptorJSONSchema(t *testing.T) *jsonschema.Compiler {
 	t.Helper()
+	// Register the repository schema locally so validation uses the checked-in specification.
 	schemaBytes, err := os.ReadFile("../../../docs/specifications/source-mapping-descriptor-v0.1.0.json")
 	require.NoError(t, err)
 	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaBytes))
 	require.NoError(t, err)
+	// Include format assertions rather than treating URI formats as annotations alone.
 	compiler := jsonschema.NewCompiler()
 	compiler.AssertFormat()
 	require.NoError(t, compiler.AddResource(descriptorSchemaURL, document))
@@ -29,6 +31,7 @@ func loadDescriptorJSONSchema(t *testing.T) *jsonschema.Compiler {
 
 func compileDescriptorJSONSchema(t *testing.T, compiler *jsonschema.Compiler, definition string) *jsonschema.Schema {
 	t.Helper()
+	// Compile the root schema or address a reusable definition through its JSON fragment.
 	location := descriptorSchemaURL
 	if definition != "" {
 		location += "#/$defs/" + definition
@@ -40,6 +43,7 @@ func compileDescriptorJSONSchema(t *testing.T, compiler *jsonschema.Compiler, de
 
 func descriptorFixture(t *testing.T) map[string]any {
 	t.Helper()
+	// Decode a fresh document for every mutation so cases cannot modify one another's baseline.
 	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(corpus.ReadFixture(t, "mapping-a.json")))
 	require.NoError(t, err)
 	return document.(map[string]any)
@@ -64,21 +68,25 @@ func descriptorObjects(document map[string]any) map[string]map[string]any {
 // Every parsed document must satisfy the descriptor's structural rules with URI format assertions enabled.
 // It does not validate exact bytes, resource bindings, or release history.
 func TestDescriptorJSONSchemaValidFixtures(t *testing.T) {
+	// Compile the root schema and validate each repository descriptor's parsed structure.
 	schema := compileDescriptorJSONSchema(t, loadDescriptorJSONSchema(t), "")
 	for _, file := range []string{"mapping-a.json", "mapping-b.json", "mapping-c.json", "mapping-d.json", "mapping-e.json"} {
 		t.Run(file, func(t *testing.T) {
+			// Decode each fixture separately before checking its structural conformance.
 			document, err := jsonschema.UnmarshalJSON(bytes.NewReader(corpus.ReadFixture(t, file)))
 			require.NoError(t, err)
 			require.NoError(t, schema.Validate(document))
 		})
 	}
 	t.Run("specification example", func(t *testing.T) {
+		// Extract the first fenced JSON example directly from the human-readable specification.
 		specification, err := os.ReadFile("../../../docs/specifications/source-mapping-descriptor-v0.1.0.md")
 		require.NoError(t, err)
 		_, example, ok := strings.Cut(string(specification), "```json\n")
 		require.True(t, ok)
 		example, _, ok = strings.Cut(example, "```")
 		require.True(t, ok)
+		// Apply the same decoder and schema validator used for repository fixture files.
 		document, err := jsonschema.UnmarshalJSON(strings.NewReader(example))
 		require.NoError(t, err)
 		require.NoError(t, schema.Validate(document))
@@ -88,6 +96,7 @@ func TestDescriptorJSONSchemaValidFixtures(t *testing.T) {
 // TestDescriptorJSONSchemaRequiredFields mutates required fields in the descriptor and every format-defined nested object.
 // Validation must reject missing fields, null values, incorrect JSON types, and empty strings.
 func TestDescriptorJSONSchemaRequiredFields(t *testing.T) {
+	// Enumerate required fields at every format-defined object level.
 	schema := compileDescriptorJSONSchema(t, loadDescriptorJSONSchema(t), "")
 	required := map[string][]string{
 		"descriptor":     {"$schema", "formatVersion", "id", "sourceSchema", "engine", "programs"},
@@ -102,6 +111,7 @@ func TestDescriptorJSONSchemaRequiredFields(t *testing.T) {
 		for _, field := range fields {
 			for _, mutation := range []string{"missing", "null", "wrong type", "empty string"} {
 				t.Run(object+"/"+field+"/"+mutation, func(t *testing.T) {
+					// Start from a valid document and apply exactly one invalid field mutation.
 					document := descriptorFixture(t)
 					target := descriptorObjects(document)[object]
 					switch mutation {
@@ -114,6 +124,7 @@ func TestDescriptorJSONSchemaRequiredFields(t *testing.T) {
 					case "empty string":
 						target[field] = ""
 					}
+					// The complete descriptor must fail, regardless of the mutated object's nesting depth.
 					require.Error(t, schema.Validate(document))
 				})
 			}
@@ -124,9 +135,11 @@ func TestDescriptorJSONSchemaRequiredFields(t *testing.T) {
 // TestDescriptorJSONSchemaUnknownFields adds an undeclared field to the descriptor and each format-defined nested object.
 // Validation must reject every unknown field, including fields in conditions, transformations, and schema references.
 func TestDescriptorJSONSchemaUnknownFields(t *testing.T) {
+	// Discover the format-defined object locations from a valid fixture.
 	schema := compileDescriptorJSONSchema(t, loadDescriptorJSONSchema(t), "")
 	for object := range descriptorObjects(descriptorFixture(t)) {
 		t.Run(object, func(t *testing.T) {
+			// Add one undeclared member to a fresh object and require whole-document rejection.
 			document := descriptorFixture(t)
 			descriptorObjects(document)[object]["unknown"] = "value"
 			require.Error(t, schema.Validate(document))
@@ -139,6 +152,7 @@ func TestDescriptorJSONSchemaUnknownFields(t *testing.T) {
 // Publisher-declared engine identifiers and opaque resource names remain valid without registry capability or path restrictions.
 // Omitting the condition and repeating identical transformations must also remain valid.
 func TestDescriptorJSONSchemaProgramRules(t *testing.T) {
+	// Define isolated shape and metadata mutations, including intentionally accepted publisher-defined values.
 	schema := compileDescriptorJSONSchema(t, loadDescriptorJSONSchema(t), "")
 	tests := []struct {
 		name   string
@@ -181,6 +195,7 @@ func TestDescriptorJSONSchemaProgramRules(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			// Replace either the entire document or one nested member in a fresh valid fixture.
 			document := descriptorFixture(t)
 			var value any = document
 			if test.object == "root" {
@@ -188,6 +203,7 @@ func TestDescriptorJSONSchemaProgramRules(t *testing.T) {
 			} else {
 				descriptorObjects(document)[test.object][test.field] = test.value
 			}
+			// Compare validation with the case's expected acceptance rather than assuming every mutation is invalid.
 			err := schema.Validate(value)
 			if test.valid {
 				require.NoError(t, err)
@@ -197,11 +213,13 @@ func TestDescriptorJSONSchemaProgramRules(t *testing.T) {
 		})
 	}
 	t.Run("absent condition and repeated transformations", func(t *testing.T) {
+		// Remove the optional condition and repeat a transformation without changing its content.
 		document := descriptorFixture(t)
 		programs := document["programs"].(map[string]any)
 		delete(programs, "condition")
 		transformation := programs["transformations"].([]any)[0]
 		programs["transformations"] = []any{transformation, transformation}
+		// Neither an absent condition nor duplicate transformation values violate structural rules.
 		require.NoError(t, schema.Validate(document))
 	})
 }
@@ -210,6 +228,7 @@ func TestDescriptorJSONSchemaProgramRules(t *testing.T) {
 // Validation must accept exactly one non-empty selector and reject null values, incorrect types, and simultaneous selectors.
 // Revisions remain opaque identifiers, while versions reject leading zeroes, prerelease identifiers, and build metadata.
 func TestDescriptorJSONSchemaSelectors(t *testing.T) {
+	// Exercise the same selector matrix on source and target references.
 	schema := compileDescriptorJSONSchema(t, loadDescriptorJSONSchema(t), "")
 	for _, object := range []string{"sourceSchema", "targetSchema"} {
 		for _, selector := range []string{"revision", "version"} {
@@ -227,10 +246,12 @@ func TestDescriptorJSONSchemaSelectors(t *testing.T) {
 				{value: "1.0.0+build"},
 			} {
 				t.Run(fmt.Sprintf("%s/%s/%v", object, selector, test.value), func(t *testing.T) {
+					// Remove the baseline revision so the case contains exactly one candidate selector.
 					document := descriptorFixture(t)
 					reference := descriptorObjects(document)[object]
 					delete(reference, "revision")
 					reference[selector] = test.value
+					// Apply the expected lexical rules for opaque revisions or restricted semantic versions.
 					err := schema.Validate(document)
 					valid := test.validRevision
 					if selector == "version" {
@@ -245,6 +266,7 @@ func TestDescriptorJSONSchemaSelectors(t *testing.T) {
 			}
 		}
 		t.Run(object+"/both selectors", func(t *testing.T) {
+			// Keep the fixture's revision and add a version to verify mutual exclusion.
 			document := descriptorFixture(t)
 			descriptorObjects(document)[object]["version"] = "1.0.0"
 			require.Error(t, schema.Validate(document))
@@ -256,6 +278,7 @@ func TestDescriptorJSONSchemaSelectors(t *testing.T) {
 // Each definition must accept valid examples and reject malformed values, including trailing line separators.
 // URI validation combines lexical constraints with enabled format assertions.
 func TestDescriptorJSONSchemaLexicalForms(t *testing.T) {
+	// Share the compiler while testing each reusable lexical definition independently.
 	compiler := loadDescriptorJSONSchema(t)
 	tests := []struct {
 		definition string
@@ -290,9 +313,11 @@ func TestDescriptorJSONSchemaLexicalForms(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.definition, func(t *testing.T) {
+			// Compile only this definition so unrelated descriptor requirements cannot affect the result.
 			schema := compileDescriptorJSONSchema(t, compiler, test.definition)
 			for _, value := range test.valid {
 				t.Run("valid/"+value, func(t *testing.T) {
+					// Accept the valid token, then reject trailing separators that could bypass end anchoring.
 					require.NoError(t, schema.Validate(value))
 					for _, suffix := range []string{"\r", "\n", "\u2028", "\u2029"} {
 						require.Error(t, schema.Validate(value+suffix), "trailing separator %q", suffix)
@@ -301,6 +326,7 @@ func TestDescriptorJSONSchemaLexicalForms(t *testing.T) {
 			}
 			for _, value := range test.invalid {
 				t.Run("invalid/"+value, func(t *testing.T) {
+					// Reject malformed tokens directly against the selected lexical definition.
 					require.Error(t, schema.Validate(value))
 				})
 			}
