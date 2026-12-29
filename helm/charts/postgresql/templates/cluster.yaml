@@ -22,10 +22,23 @@ spec:
 
   bootstrap:
     initdb:
-      database: {{ .Values.database.name }}
+      database: {{ include "postgresql.database" . }}
       owner: {{ .Values.database.user }}
       secret:
         name: {{ .Values.database.userSecret }}
+
+  {{- $roles := include "postgresql.roles" . | fromJsonArray }}
+  {{- if $roles }}
+  managed:
+    roles:
+      {{- range $roles }}
+      - name: {{ .name }}
+        ensure: present
+        login: true
+        passwordSecret:
+          name: {{ .passwordSecret }}
+      {{- end }}
+  {{- end }}
 
   storage:
     size: {{ .Values.storage.size }}

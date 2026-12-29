@@ -1,4 +1,34 @@
-global: {}
+# Names that several charts share. Set each name once here. A chart reads its
+# own value first, so a value set on a chart still overrides this. The one
+# exception is the BE count, which global.doris.beReplicas always sets.
+global:
+  postgresql:
+    # One role and one database per service, keyed by the chart name of the
+    # service. Create each Secret before the install (see the README). The
+    # postgresql chart creates the roles and the databases. Each role owns its
+    # database and cannot reach the others. "database" is optional and defaults
+    # to the role name.
+    users:
+      inventory-store:
+        name: ocg_inventory
+        database: ocg_inventory
+        passwordSecret: postgres-inventory-secret
+      data-ingestion:
+        name: ocg_ingestion
+        database: ocg_ingestion
+        passwordSecret: postgres-ingestion-secret
+  doris:
+    # Number of Doris backends (BE). The doris chart creates this many BEs.
+    # telemetry-store uses it for the table replication number (at most 3).
+    beReplicas: 1
+    # Database that the doris chart creates and telemetry-store migrates.
+    database: ocg
+    # One user per service, keyed by the chart name of the service. The doris
+    # chart creates the users. Each service uses its own entry.
+    users:
+      telemetry-store:
+        name: ocg_telemetry
+        passwordSecret: doris-telemetry-secret
 
 # Example: ArgoCD sync-wave annotations for all OCG components.
 # Wave 0 — infrastructure (databases): must be healthy before services start.
@@ -36,10 +66,16 @@ postgresql:
     # sha256 for ghcr.io/cloudnative-pg/postgresql:18.2 (linux/amd64), verified 2026-11-30
     digest: "sha256:1bc664e9e551f4ff1f43dc7d7c416162dbdf3ef52d1fab4a203aac50d7773bf3"
   database:
-    name: ocg
+    # Bootstrap database. Empty uses "ocg". No service uses it.
     user: ocg
-    # Secret must contain key "password" for the database owner.
+    # Secret with key "password" for the database owner. Create it before
+    # the install. No service uses this role.
     userSecret: postgres-secret
+  # The roles come from global.postgresql.users. Create each Secret with type
+  # kubernetes.io/basic-auth and the keys "username" (equal to the role name)
+  # and "password". Label each Secret cnpg.io/reload=true. Without it,
+  # CloudNativePG ignores password changes. Restart the service pods after a
+  # change. The service reads the same Secret as the role.
   storage:
     size: 10Gi
     storageClass: ""
@@ -72,40 +108,29 @@ data-ingestion:
     type: ClusterIP
     port: 8080
   database:
-    # CloudNativePG names the primary RW service <release>-postgresql-rw
-    host: ocg-postgresql-rw
+    # host is empty on purpose: the chart uses "<release>-postgresql-rw".
+    # The database, user and password Secret come from global.postgresql.
     port: 5432
-    name: ocg
-    user: ocg
-    sslmode: disable
+    sslmode: require
     maxconns: 10
     passwordSecret:
-      name: postgres-secret
       key: password
-  telemetryStore:
-    baseURL: "http://ocg-telemetry-store:8080"
-  inventoryStore:
-    baseURL: "http://ocg-inventory-store:8080"
+  # The store URLs default to the Services of this release.
 
 telemetry-store:
   enabled: true
   replicaCount: 3
-  env:
-    # Set to "1" for a single-BE dev cluster.
-    DORIS_REPLICATION_NUM: "3"
+  env: {}
 
 inventory-store:
   enabled: true
   database:
-    # CloudNativePG names the primary RW service <release>-postgresql-rw
-    host: ocg-postgresql-rw
+    # host is empty on purpose: the chart uses "<release>-postgresql-rw".
+    # The database, user and password Secret come from global.postgresql.
     port: 5432
-    name: ocg
-    user: ocg
     sslmode: require
     maxconns: 25
     passwordSecret:
-      name: postgres-secret
       key: password
 
 doris:
@@ -142,7 +167,7 @@ doris:
               storage: 5Gi
 
   beSpec:
-    replicas: 1
+    # The BE count comes from global.doris.beReplicas.
     image: apache/doris:be-4.1.4@sha256:08c139f3d0ec45090a5214fd76f19f84b871d05f1a2db83b5e35a85c193617b2
     requests:
       cpu: "4"
@@ -181,7 +206,7 @@ inventory-connector:
       name: "netbox-token"
       key: token
   grpc:
-    endpoint: "ocg-data-ingestion:9090"
+    # endpoint is empty on purpose: the chart uses "<release>-data-ingestion:9090".
     connectorID: "ocg-inventory-connector"
   connector:
     schemaVersion: "0.0.1"
@@ -191,4 +216,5 @@ inventory-connector:
 otelcol:
   enabled: true
   fullnameOverride: otelcol
-  dataIngestionEndpoint: "ocg-data-ingestion:9090"
+  # dataIngestionEndpoint is empty on purpose: the chart uses
+  # "<release>-data-ingestion:9090".

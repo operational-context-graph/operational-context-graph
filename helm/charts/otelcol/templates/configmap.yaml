@@ -18,7 +18,7 @@ data:
 
     exporters:
       otlp:
-        endpoint: {{ .Values.dataIngestionEndpoint }}
+        endpoint: {{ include "otelcol.dataIngestionEndpoint" . }}
         compression: none
         tls:
           insecure: true

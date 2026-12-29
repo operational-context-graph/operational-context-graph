@@ -1,0 +1,196 @@
+{{- /*
+The provisioning script. The Job is a Helm hook, so Helm creates it on every
+install and upgrade, waits for it, and fails the release if it fails.
+Names are validated when Helm renders the chart (see "doris.validate").
+Passwords come from Secrets, so the script checks those at run time.
+*/ -}}
+{{- define "doris.provisionScript" -}}
+set -euo pipefail
+# Never enable "set -x": it would print the passwords.
+
+# log prints a UTC timestamp and a message. Never pass a password or SQL to it.
+log() { printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1"; }
+
+# Passwords go into connection strings that telemetry-store parses as a URL.
+# Allow only characters that survive that. The list also keeps quote and
+# backslash out of SQL. sql_literal escapes every value as well, as a second
+# layer. It is not tested against a live FE, so the list stays the main control.
+valid_password() {
+  local re='^[A-Za-z0-9._~!*()+,;:=&-]+$'
+  [[ "$1" =~ $re ]] || {
+    echo "invalid password for $2: use only A-Z a-z 0-9 . _ ~ ! * ( ) + , ; : = & -" >&2
+    exit 1
+  }
+}
+
+# sql_literal prints $1 as a quoted SQL string. It doubles each single quote and
+# each backslash, because the FE reads backslash as an escape character.
+sql_literal() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\'/\'\'}
+  printf "'%s'" "$s"
+}
+
+# sql_root runs the SQL it reads from stdin as root. Stdin and MYSQL_PWD keep
+# secrets out of arguments.
+sql_root() { MYSQL_PWD="$ROOT_PASSWORD" mysql -h "$FE_HOST" -P "$FE_PORT" -u root --connect-timeout=5 -N -B; }
+# sql runs the statement in $1 as root. printf, not echo, so no value is read
+# as an option.
+sql() { printf '%s\n' "$1" | sql_root; }
+
+# 1. Validate the passwords before any change.
+valid_password "$ROOT_PASSWORD" root
+{{- range $i, $u := .users }}
+valid_password "$USER_{{ $i }}_PASSWORD" "$USER_{{ $i }}_NAME"
+{{- end }}
+
+# 2. Wait for the FE to accept SQL. Root has its password from the first start
+#    (feSpec.initialRootPasswordHash). Retry only while the FE is unreachable.
+#    If the FE rejects the password (MySQL error 1045), fail at once. The
+#    Secret does not match the hash, and waiting cannot fix that.
+deadline=$(( $(date +%s) + TIMEOUT_SECONDS ))
+until err=$(sql "SHOW DATABASES" 2>&1 >/dev/null); do
+  case "$err" in
+    *"ERROR 1045"*)
+      echo "the FE rejected the root password from the admin Secret." >&2
+      echo "It MUST match feSpec.initialRootPasswordHash. This Job does not change the root password." >&2
+      exit 1 ;;
+  esac
+  [ "$(date +%s)" -lt "$deadline" ] || { echo "FE not ready in time: $err" >&2; exit 1; }
+  log "waiting for the FE"
+  sleep 5
+done
+
+# 3. Doris also ships a built-in "admin" user that has no password. The hash in
+#    fe.conf covers root only. Give admin the root password, so it cannot be used
+#    to bypass the root password. Skip it if this Doris version has no such user.
+#    Read the grants into a variable first, so a failed query stops the Job
+#    instead of skipping this step.
+GRANTS=$(sql "SHOW ALL GRANTS")
+# A here-string, not a pipe: with pipefail, grep -q can end early and fail the pipe.
+if grep -q "^'admin'@'%'" <<<"$GRANTS"; then
+  sql "SET PASSWORD FOR 'admin'@'%' = PASSWORD($(sql_literal "$ROOT_PASSWORD"));"
+  log "set the password of the built-in admin user"
+fi
+
+# 4. Create the database.
+sql "CREATE DATABASE IF NOT EXISTS \`${DATABASE}\`;"
+
+# 5. Create each user, set its password again so a rotation applies,
+#    and grant rights on its own database only.
+provision_user() {
+  local u p
+  u=$(sql_literal "$1")
+  p=$(sql_literal "$2")
+  printf '%s\n' \
+    "CREATE USER IF NOT EXISTS ${u}@'%' IDENTIFIED BY ${p};" \
+    "SET PASSWORD FOR ${u}@'%' = PASSWORD(${p});" \
+    "GRANT ALL ON internal.\`${DATABASE}\`.* TO ${u}@'%';" |
+    sql_root
+  log "provisioned user $1"
+}
+{{- range $i, $u := .users }}
+provision_user "$USER_{{ $i }}_NAME" "$USER_{{ $i }}_PASSWORD"
+{{- end }}
+log "done"
+{{- end -}}
+{{- if and .Values.enabled .Values.provisioning.enabled -}}
+{{- $p := .Values.provisioning -}}
+{{- if lt ($p.timeoutSeconds | int) 1 -}}
+{{- fail "provisioning.timeoutSeconds must be greater than zero" -}}
+{{- end -}}
+{{- $_ := include "doris.validate" . -}}
+{{- $database := include "doris.database" . -}}
+{{- $users := include "doris.users" . | fromJsonArray -}}
+{{- /*
+The release name is cut so that the Job name fits in 63 characters, which is the
+limit of the job-name label.
+*/ -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name | trunc 45 | trimSuffix "-" }}-doris-provision
+  labels:
+    app.kubernetes.io/name: doris
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: provisioning
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  annotations:
+    # Run after the FE exists. The script waits for the FE to accept SQL.
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "0"
+    # Delete an old Job before a new run. Keep a failed Job so its logs stay.
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    {{- with .Values.customAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  # The script waits for the FE itself. The failures that matter are permanent,
+  # so a retry would repeat them. Fix the cause and run helm upgrade again.
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ add ($p.timeoutSeconds | int) 300 }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: doris
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: provisioning
+    spec:
+      restartPolicy: Never
+      # The Job needs no Kubernetes API access.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: provision
+          # The FE image already contains the mysql client.
+          image: {{ .Values.feSpec.image }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml $p.resources | nindent 12 }}
+          # Bash and the mysql client need a writable /tmp.
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          env:
+            - name: FE_HOST
+              value: {{ .Release.Name }}-doris-fe-service
+            - name: FE_PORT
+              value: "9030"
+            - name: DATABASE
+              value: {{ $database | quote }}
+            - name: TIMEOUT_SECONDS
+              value: {{ $p.timeoutSeconds | int | quote }}
+            - name: ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $p.adminSecret }}
+                  key: password
+            {{- range $i, $u := $users }}
+            - name: USER_{{ $i }}_NAME
+              value: {{ $u.name | quote }}
+            - name: USER_{{ $i }}_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $u.passwordSecret }}
+                  key: password
+            {{- end }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              {{- include "doris.provisionScript" (dict "users" $users) | nindent 14 }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+{{- end }}

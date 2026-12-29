@@ -1,0 +1,32 @@
+{{- $roles := include "postgresql.roles" . | fromJsonArray -}}
+{{- if .Values.enabled -}}
+{{- /*
+  One database per service role. The role owns its database, so it can connect
+  and create tables in the public schema without extra grants. No other role
+  gets access. The Cluster still bootstraps one database for the owner.
+*/ -}}
+{{- $root := . -}}
+{{- range $roles }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: {{ .resource }}
+  labels:
+    app.kubernetes.io/name: postgresql
+    app.kubernetes.io/instance: {{ $root.Release.Name }}
+    app.kubernetes.io/managed-by: {{ $root.Release.Service }}
+  {{- with $root.Values.customAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  cluster:
+    name: {{ $root.Release.Name }}-postgresql
+  name: {{ .database }}
+  owner: {{ .name }}
+  ensure: present
+  # Keep the data if this resource is deleted.
+  databaseReclaimPolicy: retain
+{{- end }}
+{{- end }}

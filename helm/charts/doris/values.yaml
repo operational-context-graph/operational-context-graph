@@ -3,6 +3,14 @@ enabled: true
 feSpec:
   replicas: 1
   electionNumber: 1
+  # Two-stage SHA-1 hash of the root password, for example
+  # *A00C34073A26B40AB4307650BFB9309D6BFA6999. Required when provisioning is
+  # enabled. The chart adds it to fe.conf as initial_root_password, so root has
+  # a password from the first start. It MUST match the password in
+  # provisioning.adminSecret. Generate it with:
+  #   printf '%s' "$PASSWORD" | openssl dgst -sha1 -binary | openssl dgst -sha1 | awk '{print "*" toupper($NF)}'
+  # The hash is stored in a ConfigMap, so use a long random password.
+  initialRootPasswordHash: ""
   image: apache/doris:fe-4.1.4@sha256:3cbfc9b6293057a0b7f10c2e597f20f4a6bafed0729dfa9795db21eae2e136bb
   requests:
     cpu: "2"
@@ -40,6 +48,8 @@ feSpec:
     enable_fqdn_mode = true
 
 beSpec:
+  # Used only when global.doris.beReplicas is unset. That value wins, so the
+  # BE count and the telemetry-store replication number cannot disagree.
   replicas: 1
   image: apache/doris:be-4.1.4@sha256:08c139f3d0ec45090a5214fd76f19f84b871d05f1a2db83b5e35a85c193617b2
   requests:
@@ -79,6 +89,59 @@ beSpec:
     streaming_load_max_mb = 10240
   # Set to false in production (this bypasses the BE startup check for nofile/nproc ulimits)
   skipUlimitCheck: true
+  # The operator runs a privileged init container on each BE (sysctl and swapoff).
+  # Set to true only where it cannot run, for example in a local kind cluster.
+  # Then set vm.max_map_count to 2000000 on the node yourself.
+  skipDefaultSystemInit: false
+
+# Provisioning creates the Doris database, the service users and their grants.
+# The Doris operator does not do this. A Job runs the SQL against the FE and
+# is safe to run again. It is a Helm hook that runs after every install and
+# upgrade, so a rotated password applies on the next upgrade.
+provisioning:
+  enabled: true
+  # Secret for the Doris root user, with type kubernetes.io/basic-auth and the
+  # keys "username" (root) and "password". Create it before the install. The
+  # operator, the BEs and the Job log in with it. The password MUST match
+  # feSpec.initialRootPasswordHash. The Job does not change the root password.
+  adminSecret: doris-admin-secret
+  # Database to create. Names use letters, digits and underscore only.
+  # Empty uses global.doris.database, then "ocg".
+  database: ""
+  # One Doris user per service, each with a name and passwordSecret. Leave this
+  # empty to take the users from global.doris.users, which telemetry-store reads
+  # too. Each Secret needs the key "password".
+  # Passwords MUST use only A-Z a-z 0-9 . _ ~ ! * ( ) + , ; : = & and -.
+  # The Job rejects other characters, because telemetry-store parses the
+  # password inside a connection string.
+  users: []
+  # Give up after this many seconds if the FE does not become ready.
+  timeoutSeconds: 900
+  # Resources of the provisioning Job container.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+
+# NetworkPolicy for the Doris FE. It is defense in depth: root already has a
+# password. It limits who can open a SQL connection (9030) or stream load
+# (8030). Enforcement needs a CNI that supports NetworkPolicy.
+# A policy that selects the FE blocks all other ingress to it, so the Doris
+# pods and the operator are allowed on every port.
+networkPolicy:
+  enabled: true
+  # Namespace of the Doris operator. A wrong value stops the operator from
+  # managing the cluster, for example from registering BEs.
+  operatorNamespace: doris-operator
+  # Extra clients that may reach ports 9030 and 8030. Each entry is a
+  # NetworkPolicyPeer, for example:
+  #   - podSelector:
+  #       matchLabels:
+  #         app: my-client
+  extraClients: []
 
 # customAnnotations are added to all Kubernetes resource metadata.annotations.
 # Use for CD-system metadata, for example ArgoCD sync waves:

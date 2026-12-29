@@ -46,3 +46,47 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
 {{- end -}}
 {{- end -}}
+
+{{/* PostgreSQL host. Defaults to the CloudNativePG read-write Service of this release. */}}
+{{- define "data-ingestion.dbHost" -}}
+{{- default (printf "%s-postgresql-rw" .Release.Name) .Values.database.host -}}
+{{- end -}}
+
+{{/* Database name. database.name wins, then global.postgresql.users.data-ingestion.database, then the role name. */}}
+{{- define "data-ingestion.dbName" -}}
+{{- .Values.database.name | default (dig "postgresql" "users" .Chart.Name "database" "" (.Values.global | default dict)) | default (include "data-ingestion.dbUser" .) -}}
+{{- end -}}
+
+{{/* Role name. database.user wins, then global.postgresql.users.data-ingestion.name. */}}
+{{- define "data-ingestion.dbUser" -}}
+{{- .Values.database.user | default (dig "postgresql" "users" .Chart.Name "name" "" (.Values.global | default dict)) | required "database.user or global.postgresql.users.data-ingestion.name is required" -}}
+{{- end -}}
+
+{{/* Password Secret. passwordSecret.name wins, then global.postgresql.users.data-ingestion.passwordSecret. */}}
+{{- define "data-ingestion.dbPasswordSecret" -}}
+{{- .Values.database.passwordSecret.name | default (dig "postgresql" "users" .Chart.Name "passwordSecret" "" (.Values.global | default dict)) | required "database.passwordSecret.name or global.postgresql.users.data-ingestion.passwordSecret is required" -}}
+{{- end -}}
+
+{{/*
+Service name of another OCG chart in this release. It follows the fullname rule
+of that chart, so it matches unless that chart sets fullnameOverride or nameOverride.
+Call it with a dict: ctx (the root context) and chart (the target chart name).
+*/}}
+{{- define "data-ingestion.peerService" -}}
+{{- $rel := .ctx.Release.Name -}}
+{{- if contains .chart $rel -}}
+{{- $rel | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s" $rel .chart | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* telemetry-store base URL. telemetryStore.baseURL wins, then the Service of this release on port 8080. */}}
+{{- define "data-ingestion.telemetryStoreURL" -}}
+{{- .Values.telemetryStore.baseURL | default (printf "http://%s:8080" (include "data-ingestion.peerService" (dict "ctx" . "chart" "telemetry-store"))) -}}
+{{- end -}}
+
+{{/* inventory-store base URL. inventoryStore.baseURL wins, then the Service of this release on port 8080. */}}
+{{- define "data-ingestion.inventoryStoreURL" -}}
+{{- .Values.inventoryStore.baseURL | default (printf "http://%s:8080" (include "data-ingestion.peerService" (dict "ctx" . "chart" "inventory-store"))) -}}
+{{- end -}}

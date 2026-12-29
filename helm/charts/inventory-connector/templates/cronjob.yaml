@@ -45,7 +45,7 @@ spec:
                 - name: CONNECTOR_NETBOX__PAGE_SIZE
                   value: {{ .Values.netbox.pageSize | quote }}
                 - name: CONNECTOR_GRPC__ENDPOINT
-                  value: {{ required "grpc.endpoint is required" .Values.grpc.endpoint | quote }}
+                  value: {{ include "inventory-connector.grpcEndpoint" . | quote }}
                 - name: CONNECTOR_GRPC__CONNECTOR_ID
                   value: {{ .Values.grpc.connectorID | quote }}
                 - name: CONNECTOR_SCHEMA_VERSION

@@ -12,6 +12,11 @@ metadata:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
+  {{- if .Values.provisioning.enabled }}
+  # The operator and the BEs log in with this Secret to register with the FE.
+  # Without it they use root without a password, which fails once root has one.
+  authSecret: {{ .Values.provisioning.adminSecret }}
+  {{- end }}
   feSpec:
     replicas: {{ .Values.feSpec.replicas }}
     electionNumber: {{ .Values.feSpec.electionNumber }}
@@ -30,7 +35,7 @@ spec:
       configMapName: {{ .Release.Name }}-doris-fe-config
       resolveKey: fe.conf
   beSpec:
-    replicas: {{ .Values.beSpec.replicas }}
+    replicas: {{ include "doris.beReplicas" . }}
     image: {{ .Values.beSpec.image }}
     requests:
       cpu: {{ .Values.beSpec.requests.cpu | quote }}
@@ -45,6 +50,10 @@ spec:
     configMapInfo:
       configMapName: {{ .Release.Name }}-doris-be-config
       resolveKey: be.conf
+    {{- if .Values.beSpec.skipDefaultSystemInit }}
+    # Skip the operator's privileged init container (sysctl and swapoff).
+    skipDefaultSystemInit: true
+    {{- end }}
     envVars:
       - name: SKIP_CHECK_ULIMIT
         value: {{ .Values.beSpec.skipUlimitCheck | quote }}

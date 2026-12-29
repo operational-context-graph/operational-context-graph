@@ -1,0 +1,55 @@
+{{- if and .Values.enabled .Values.networkPolicy.enabled -}}
+{{- $cluster := printf "%s-doris" .Release.Name -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $cluster }}-fe
+  labels:
+    app.kubernetes.io/name: doris
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  {{- with .Values.customAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  # Selects the FE pods only. The BEs do not serve SQL.
+  podSelector:
+    matchLabels:
+      app.doris.cluster: {{ $cluster }}
+      app.kubernetes.io/component: fe
+  policyTypes:
+    - Ingress
+  ingress:
+    # Internal traffic: FE and BE pods of this cluster, on every port.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.doris.cluster: {{ $cluster }}
+    # The Doris operator registers and checks the nodes, on every port.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.operatorNamespace }}
+    # Clients: SQL (9030) and stream load (8030).
+    - from:
+        # The provisioning Job of this chart.
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: doris
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: provisioning
+        # The telemetry-store pods of this release.
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: telemetry-store
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- with .Values.networkPolicy.extraClients }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: 9030
+          protocol: TCP
+        - port: 8030
+          protocol: TCP
+{{- end }}

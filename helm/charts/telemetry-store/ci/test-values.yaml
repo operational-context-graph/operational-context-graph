@@ -1,1 +1,4 @@
-# No required values — telemetry-store secrets are optional for lint.
+doris:
+  user: "ci_user"
+  passwordSecret:
+    name: "ci-doris-secret"

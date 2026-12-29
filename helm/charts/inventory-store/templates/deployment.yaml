@@ -51,19 +51,19 @@ spec:
             - name: GOOSE_TABLE
               value: "goose_db_version_inventory_store"
             - name: DB_HOST
-              value: {{ required "database.host is required" .Values.database.host | quote }}
+              value: {{ include "inventory-store.dbHost" . | quote }}
             - name: DB_PORT
               value: {{ .Values.database.port | quote }}
             - name: DB_NAME
-              value: {{ .Values.database.name | quote }}
+              value: {{ include "inventory-store.dbName" . | quote }}
             - name: DB_USER
-              value: {{ .Values.database.user | quote }}
+              value: {{ include "inventory-store.dbUser" . | quote }}
             - name: DB_SSLMODE
               value: {{ .Values.database.sslmode | quote }}
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ required "database.passwordSecret.name is required" .Values.database.passwordSecret.name | quote }}
+                  name: {{ include "inventory-store.dbPasswordSecret" . | quote }}
                   key: {{ .Values.database.passwordSecret.key | quote }}
             - name: GOOSE_DBSTRING
               value: "host=$(DB_HOST) port=$(DB_PORT) dbname=$(DB_NAME) user=$(DB_USER) password=$(DB_PASSWORD) sslmode=$(DB_SSLMODE)"
@@ -98,13 +98,13 @@ spec:
             - name: OCG_IS_LOGGING__LEVEL
               value: {{ .Values.env.LOG_LEVEL | quote }}
             - name: OCG_IS_DATABASE__HOST
-              value: {{ required "database.host is required" .Values.database.host | quote }}
+              value: {{ include "inventory-store.dbHost" . | quote }}
             - name: OCG_IS_DATABASE__PORT
               value: {{ .Values.database.port | quote }}
             - name: OCG_IS_DATABASE__NAME
-              value: {{ .Values.database.name | quote }}
+              value: {{ include "inventory-store.dbName" . | quote }}
             - name: OCG_IS_DATABASE__USER
-              value: {{ .Values.database.user | quote }}
+              value: {{ include "inventory-store.dbUser" . | quote }}
             - name: OCG_IS_DATABASE__SSLMODE
               value: {{ .Values.database.sslmode | quote }}
             - name: OCG_IS_DATABASE__MAXCONNS
@@ -112,7 +112,7 @@ spec:
             - name: OCG_IS_DATABASE__PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ required "database.passwordSecret.name is required" .Values.database.passwordSecret.name | quote }}
+                  name: {{ include "inventory-store.dbPasswordSecret" . | quote }}
                   key: {{ .Values.database.passwordSecret.key | quote }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
